@@ -16,6 +16,7 @@ import pytest
 
 from tests._collect_only import Collection, requires_uv
 from tests._coreutils_timeout import timeout_secs
+from tests._e2e_serial_budget import SERIAL_BUDGET_SECS_PER_TEST
 from tests._orchestrator_config import OrchestratorCommand, configured_project_root, lane_job_steps, pytest_arguments
 from tests._uv_env import uv_run_options
 from tests.e2e._failure_traces import TRACE_ROOT_OPTION
@@ -29,9 +30,6 @@ _BROWSER = "chromium-headless-shell"
 _TRACING_ON_FAILURE = ("--tracing", "retain-on-failure")
 
 _SKIP_BROWSER_GC = "PLAYWRIGHT_SKIP_BROWSER_GC=1"
-
-# The per-test budget of a serial lane run at idle priority on a loaded host: the slowest pace a lane pass has been measured at, with headroom (docs/orchestrator-config.md §8).
-_SERIAL_BUDGET_SECS_PER_TEST = 30
 
 
 def _holds_run(words: Sequence[str], run: Sequence[str]) -> bool:
@@ -105,12 +103,12 @@ def test_the_e2e_suite_steps_timeout_gives_each_test_it_collects_a_loaded_hosts_
     collection = lane_job_collection(project_root, _E2E_JOB)
     suite = lane_job_steps(project_root, _E2E_JOB).suite
     collected = len(collection.node_ids())
-    budget = collected * _SERIAL_BUDGET_SECS_PER_TEST
+    budget = collected * SERIAL_BUDGET_SECS_PER_TEST
     bound = timeout_secs(suite)
 
     assert bound >= budget, (
         f"the suite step of the {suite.label}, {suite.command!r}, is bounded at {bound:g} s, less than the serial "
-        f"budget of the {collected} tests it collects, {_SERIAL_BUDGET_SECS_PER_TEST} s each, {budget} s. Run "
+        f"budget of the {collected} tests it collects, {SERIAL_BUDGET_SECS_PER_TEST} s each, {budget} s. Run "
         "serially at the lane's idle priority on a loaded host, the suite can then be killed while still green, "
         "before pytest reports, and the lane files e2e::unconfirmable, naming no test. Raise the "
         "step's `timeout` in dark-factory-orchestrator.yaml; the running lane reads the raise only once the "

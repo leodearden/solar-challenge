@@ -15,12 +15,16 @@ from pathlib import Path
 
 import pytest
 
+from tests._e2e_serial_budget import SERIAL_BUDGET_SECS_PER_TEST
 from tests._orchestrator_config import lane_job_steps, pytest_arguments
 from tests.e2e._failure_traces import TRACE_ROOT_OPTION, session_directories_named_in
 
 _SUITE = "tests/e2e"
 
-_SESSION_TIMEOUT_SECS = 600
+_SESSION_COST_IN_TESTS = 20
+"""The serial budgets of lane tests the inner session gets: a pytest start, a Chromium launch and two tests, which took 21 s at a load of ~180 on 2026-11-29."""
+
+_SESSION_TIMEOUT_SECS = SERIAL_BUDGET_SECS_PER_TEST * _SESSION_COST_IN_TESTS
 
 DELIBERATE = """
 import pytest
