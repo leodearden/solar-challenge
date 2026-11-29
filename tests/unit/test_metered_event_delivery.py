@@ -617,6 +617,14 @@ class TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback:
 
         assert paid == pytest.approx((paid_kw,))
 
+    def test_a_step_delivering_exactly_1_minus_g_of_its_declaration_is_paid_in_full(self) -> None:
+        cfg = dataclasses.replace(_CAPACITY, declared_kw_per_home=1.0, grace_factor=0.25, penalisation_multiplier=3.0)
+
+        paid = _declared_delivery_kw(cfg, dict.fromkeys(_drawn(cfg), 0.75))
+
+        # 0.75 kW is exactly 1 − 0.25 of 1 kW, so PM is 1; were it short of that, PM would be about 0.75, paying 0.5625.
+        assert paid == pytest.approx((0.75,))
+
     def test_each_step_is_settled_on_its_own_not_the_window_s_mean(self) -> None:
         drawn = _drawn(_DECLARED)
         index = _january().generation.index
