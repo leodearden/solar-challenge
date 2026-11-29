@@ -1124,8 +1124,20 @@ PM = 0.95 − 3 × 0.0924 = 67.28%, and pays £25/MWh × 1/60 h × 4.288 MW × 0
 falls from 1 to about 1 − g just below that threshold, not to 1. g = 0 and m = 0
 is a pure cap. The simulator settles each battery home as its own flexible unit,
 at its results' step, which is NGED's one-minute metering period in every
-scenario; NGED settles an aggregator's flexible unit, where one home's surplus
-may offset another's shortfall, so this reading pays no more than NGED would.
+scenario. NGED settles an aggregator's flexible unit: the homes' summed delivery
+against their summed declaration. Per-home settlement can differ from that in
+either direction, because the pay share min(δ, 1)·PM(δ) jumps at 1 − g and is
+convex below it. It pays less when one home's over-delivery would cover
+another's shortfall: 2.5 kW and 0.5 kW against 2 × 1 kW are paid 1.0 kW, where
+the unit's 3.0 kW would be paid 2.0. It pays more when one home's shortfall
+would drag the unit below the grace: 1.0 kW and 0 against 2 × 1 kW are paid
+1.0 kW, where the unit's δ = 0.5 is paid 0. The second happens late in a
+window. On the NGED LV scenario's terms (C = 1 kW, g = 0.05, m = 3), with a
+fraction p of the homes still discharging at 2.5 kW and the rest emptied,
+per-home settlement pays p per declared kW, and the unit pays
+2.5p · max(0, 7.5p − 1.9) while 2.5p < 0.95, so per-home settlement pays more
+whenever p < 23/75 ≈ 0.31: p = 0.2 pays 0.2 against 0, and p = 0.3 pays 0.30
+against 0.2625.
 Enrolment discharges each battery at full power from the window's opening with
 no hold-back (docs/prds/event-dispatch-and-battery-sizing.md §6 decision 3), so
 a battery that empties during the window is paid 0 for the rest of it. The
