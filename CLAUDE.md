@@ -52,6 +52,11 @@ uv run --locked --extra dev pytest -n 0 tests/interpreter_matrix
 # or run only the failing node-ids with the reproduce command in the Dark
 # Factory section's e2e bullet
 uv run --locked --extra dev --extra web --extra e2e pytest -n 0 tests/e2e -m 'not slow' -p no:cacheprovider
+# A failed lane test's Playwright trace is the file its `Playwright trace`
+# section names, under the main checkout's data/e2e-traces; open it with
+# `uv run --locked --extra dev --extra web --extra e2e playwright show-trace <file>`.
+# A local run keeps them too given
+# `--tracing retain-on-failure --failure-trace-root <a dir under /tmp>`
 
 # PVGIS contract tests: what the offline lane's pvgis job runs after every merge;
 # they check PVGIS's live response, so they need network access, and the per-task
@@ -220,6 +225,10 @@ This project is a dark-factory orchestrator target (onboarded via `factory-init`
   An e2e test that fails after Chromium failed one of its requests with
   `net::ERR_NETWORK_CHANGED` runs once more and shows as `RERUN`;
   `docs/e2e-network-change-reruns.md` says why.
+  A red pass keeps each failed test's Playwright trace under the main
+  checkout's `data/e2e-traces`, at the path its `Playwright trace` section
+  names; open it with
+  `uv run --locked --extra dev --extra web --extra e2e playwright show-trace <file>`.
   The browser comes from `~/.cache/ms-playwright`, which the sandbox cannot
   write, so the playwright locked in `uv.lock` must match an installed
   chromium-headless-shell. This shows the revision it needs:

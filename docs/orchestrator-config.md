@@ -171,6 +171,21 @@ to no workers, so even a command that passes `-n auto` runs it serially.
   job declares no outage probe, since its suite needs no live service. The lane contract probes
   collect only the suite step (`tests/_lane_collection.py::collect_lane_job`), so no verify runs
   the install, and `tests/unit/test_e2e_lane.py` checks that the job keeps it.
+  The suite step passes `--tracing retain-on-failure` and
+  `--failure-trace-root /home/leo/src/solar-challenge/data/e2e-traces`, so each pytest session
+  keeps the Playwright trace of each failed test in a directory of its own,
+  `<root>/<UTC start>Z-<pid>/<test slug>/trace.zip`, and a page load's timeout shows where its
+  time went. The detect run and a confirm re-run are separate sessions, each naming its
+  directory in the header of its own log (`detect.log`, `confirm.log`), and each failed test's
+  `Playwright trace` section names the test's directory. The traces stay out of the lane's
+  worktree, whose reset deletes untracked files before every pass, and out of pytest-playwright's
+  `--output`, which it wipes at every session start. They stay out of
+  `data/orchestrator/offline-lane` too, where dark-factory's record store reads every
+  subdirectory as a lane job's records. Nothing prunes `data/e2e-traces`, so a red pass's traces
+  outlive its 60-day pass record. Open one with
+  `uv run --locked --extra dev --extra web --extra e2e playwright show-trace <file>`.
+  `tests/unit/test_e2e_lane.py` pins the two options, and `tests/e2e/test_failure_traces.py`
+  checks with real Playwright that a failing test leaves exactly one trace and a passing one none.
 - **`pvgis`.** The PVGIS contract tests, `tests/integration/test_pvgis.py`. They check PVGIS's
   live TMY, so a change in PVGIS or pvlib is seen and an outage is never a silent green. One of
   them also checks that the Bristol TMY committed under `tests/fixtures/weather_cache`, which
