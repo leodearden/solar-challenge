@@ -37,6 +37,7 @@ SHIPPED_FLEETS: tuple[str, ...] = (
     "scenarios/bristol-fin-calibration.yaml",
     "scenarios/bristol-phase1-proportional-battery-sweep.yaml",
     "scenarios/bristol-phase1-victron.yaml",
+    "scenarios/bristol-phase1-nged-lv.yaml",
 )
 
 PROBE_FLEETS: tuple[str, ...] = (
