@@ -59,11 +59,12 @@ Key public symbols:
 import math
 import warnings
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
 from datetime import date, timedelta
 from enum import StrEnum
 from fractions import Fraction
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple, Optional, TypeAlias, TypeVar
 
 import numpy as np
@@ -891,37 +892,33 @@ def _paid_kw(discharge_kw: npt.NDArray[np.float64], cfg: GridServicesEventsConfi
     return np.clip(discharge_kw, 0.0, declared) * penalisation
 
 
+_PaidKw: TypeAlias = Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]
+"""Each step's battery discharge (kW) read as the kW a pricing pays for, as :func:`_paid_kw` reads it under one pricing."""
+
+
 def _home_window_days(
-    sim: "SimulationResults", window: EventWindow, step_hours: float, cfg: GridServicesEventsConfig
+    sim: "SimulationResults", window: EventWindow, step_hours: float, paid_kw: Optional[_PaidKw] = None
 ) -> pd.DataFrame:
     """One home's rows in *window*, each lasting *step_hours*, grouped by local date, indexed by date in date order.
 
     Columns: discharge_kwh, the battery discharge over the day's rows (kWh);
-    paid_kwh, the discharge *cfg* pays for over them (:func:`_paid_kw`) (kWh);
     export_kwh, the battery export over them (kWh), 0 for a home whose results hold
-    no ``battery_export``; and net_import_kw, the mean of grid_import − grid_export
-    over them (kW).
+    no ``battery_export``; net_import_kw, the mean of grid_import − grid_export
+    over them (kW); and, given *paid_kw*, paid_kwh, the discharge it pays for over
+    them (kWh).
     """
     index = sim.battery_discharge.index
     rows = np.flatnonzero(window.mask(index).to_numpy())
     discharge_kw = sim.battery_discharge.to_numpy(dtype=float)[rows]
     export_kw = np.zeros(len(rows)) if sim.battery_export is None else sim.battery_export.to_numpy(dtype=float)[rows]
+    sums = {"discharge_kwh": discharge_kw * step_hours, "export_kwh": export_kw * step_hours}
+    if paid_kw is not None:
+        sums["paid_kwh"] = paid_kw(discharge_kw) * step_hours
+    net_import_kw = (sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float))[rows]
     return (
-        pd.DataFrame(
-            {
-                "discharge_kwh": discharge_kw * step_hours,
-                "paid_kwh": _paid_kw(discharge_kw, cfg) * step_hours,
-                "export_kwh": export_kw * step_hours,
-                "net_import_kw": (sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float))[rows],
-            }
-        )
+        pd.DataFrame({**sums, "net_import_kw": net_import_kw})
         .groupby(index[rows].date)
-        .agg(
-            discharge_kwh=("discharge_kwh", "sum"),
-            paid_kwh=("paid_kwh", "sum"),
-            export_kwh=("export_kwh", "sum"),
-            net_import_kw=("net_import_kw", "mean"),
-        )
+        .agg({**dict.fromkeys(sums, "sum"), "net_import_kw": "mean"})
     )
 
 
@@ -942,7 +939,8 @@ class _MeteredHome:
 
     Attributes:
         drawn: Each window's days drawn over the home's simulated days (:func:`_drawn_days_by_window`).
-        window_days: Each window's rows of the home grouped by date (:func:`_home_window_days`).
+        window_days: Each window's rows of the home grouped by date, with the
+            discharge its pricing pays for (:func:`_home_window_days`).
     """
 
     drawn: tuple[tuple[date, ...], ...]
@@ -1028,9 +1026,10 @@ def _metered_homes(
     _refuse_event_windows_the_participation_does_not_give(
         fleet_results, cfg, [_enrolled_windows(cfg, days) for days in drawn]
     )
+    paid_kw = partial(_paid_kw, cfg=cfg)
     return tuple(
         _MeteredHome(
-            days, tuple(_home_window_days(sim, window, period.step_hours, cfg) for window in cfg.event_windows)
+            days, tuple(_home_window_days(sim, window, period.step_hours, paid_kw) for window in cfg.event_windows)
         )
         for (sim, _), period, days in zip(battery_homes, periods, drawn, strict=True)
     )
@@ -1374,8 +1373,8 @@ class _PricedWindows:
             return ()
         return tuple(_displaced_self_use(event_days) for event_days in self.observed_event_days)
 
-    def battery_export_kwh_per_event(self, cfg: GridServicesEventsConfig) -> tuple[float, ...]:
-        """Each window's battery export per event (:func:`_battery_export_kwh_per_event`), from the rows its delivery was metered from when the fleet is dispatched, and from its rows read here under *cfg*, the pricing, at each home's step length, when it is observed.
+    def battery_export_kwh_per_event(self) -> tuple[float, ...]:
+        """Each window's battery export per event (:func:`_battery_export_kwh_per_event`), from the rows its delivery was metered from when the fleet is dispatched, and from its rows read here, at each home's step length, when it is observed.
 
         Raises:
             ValueError: If, observed, a battery home's index has no step length
@@ -1384,10 +1383,7 @@ class _PricedWindows:
         if self.metered_homes is None:
             steps = [sim.window.step_hours for sim, _ in self.battery_homes]
             per_window = [
-                [
-                    _home_window_days(sim, totals.window, step, cfg)
-                    for (sim, _), step in zip(self.battery_homes, steps, strict=True)
-                ]
+                [_home_window_days(sim, totals.window, step) for (sim, _), step in zip(self.battery_homes, steps, strict=True)]
                 for totals in self.totals
             ]
         else:
@@ -1576,5 +1572,5 @@ def compute_grid_services_at_events(
         per_window_displaced_import_gbp_per_year=tuple(
             window_displaced.gbp_per_year for window_displaced in displaced
         ),
-        per_window_battery_export_kwh_per_event=priced.battery_export_kwh_per_event(cfg),
+        per_window_battery_export_kwh_per_event=priced.battery_export_kwh_per_event(),
     )
