@@ -308,7 +308,7 @@ class TestGridServicesIncomeSection:
 
         assert (
             "Model: **capacity at events, central band, capacity delivery baseline, dispatched participation, "
-            "1.0 kW declared per battery home under a 5% grace and a penalisation multiplier of 3**"
+            "1 kW declared per battery home under a 5% grace and a penalisation multiplier of 3**"
         ) in report.splitlines(), report
         assert table_rows(report, _WINDOW_HEADING) == [
             ["Metric", "Value"],
@@ -327,7 +327,19 @@ class TestGridServicesIncomeSection:
         report = _report(grid_services=_events_income(pricing=_DECLARED, at_events=_DISPATCHED_AT_EVENTS))
 
         (clawback_note,) = [line for line in report.splitlines() if "docs/cost-recovery-finance-model.md §8.1" in line]
-        assert all(part in clawback_note for part in ("1.0 kW", "95%", " 3 ")), clawback_note
+        assert all(part in clawback_note for part in ("1 kW", "95%", " 3 ", "its delivery")), clawback_note
+
+    def test_a_declaration_is_reported_with_every_digit_it_holds(self) -> None:
+        pricing = dataclasses.replace(_DECLARED, declared_kw_per_home=1.25, grace_factor=0.025)
+
+        report = _report(grid_services=_events_income(pricing=pricing, at_events=_DISPATCHED_AT_EVENTS))
+
+        assert (
+            "Model: **capacity at events, central band, capacity delivery baseline, dispatched participation, "
+            "1.25 kW declared per battery home under a 2.5% grace and a penalisation multiplier of 3**"
+        ) in report.splitlines(), report
+        (clawback_note,) = [line for line in report.splitlines() if "docs/cost-recovery-finance-model.md §8.1" in line]
+        assert all(part in clawback_note for part in ("1.25 kW", "97.5%")), clawback_note
 
     def test_with_several_event_windows_no_per_window_figure_is_summed(self) -> None:
         income = _events_income(annual_income_gbp=_TWO_WINDOWS.annual_income_gbp, at_events=_TWO_WINDOWS)

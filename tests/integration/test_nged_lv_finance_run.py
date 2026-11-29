@@ -51,7 +51,7 @@ def test_finance_run_pays_each_battery_home_its_capped_delivery_less_the_clawbac
     assert result.exit_code == 0, result.output
     assert (
         "Model: **capacity at events, central band, capacity delivery baseline, dispatched participation, "
-        "1.0 kW declared per battery home under a 5% grace and a penalisation multiplier of 3**"
+        "1 kW declared per battery home under a 5% grace and a penalisation multiplier of 3**"
     ) in result.output.splitlines(), result.output
     # Per home and day: 48 min paid at the 1.0 kW cap and 12 min at 0.9 kW × (0.95 − 3 × 0.05) = 0.72 kW, so
     # 0.8 + 0.144 = 0.944 kWh; 18:00 pays 0. 100 homes over the 2 h event: 47.2 kW.

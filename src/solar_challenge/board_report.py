@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence, TypeVar
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Optional, Sequence, TypeVar
 
 from solar_challenge.dispatch import distinct_grid_charge_forecasts
 from solar_challenge.finance import (
@@ -376,18 +376,39 @@ class FlexBlock:
         return resolve_flex_band(self.band)
 
 
+class _Declaration(NamedTuple):
+    """The capacity an events pricing declares per battery home, and the clawback its delivery is settled under."""
+
+    kw_per_home: float
+    grace: float
+    multiplier: float
+
+
+def _declaration(pricing: GridServicesEventsConfig) -> Optional[_Declaration]:
+    """The capacity *pricing* declares per battery home; None when it declares none."""
+    declared, grace, multiplier = pricing.declared_kw_per_home, pricing.grace_factor, pricing.penalisation_multiplier
+    if declared is None or grace is None or multiplier is None:
+        return None
+    return _Declaration(declared, grace, multiplier)
+
+
+def _percent(share: float) -> str:
+    """*share* as a percentage with every significant digit it holds, e.g. 0.025 as 2.5%."""
+    return f"{share * 100:g}%"
+
+
 def _model_line(pricing: FlatGridServices | GridServicesEventsConfig) -> str:
     """*pricing*'s model as the board reads it: the events model with its band, delivery baseline, participation and any capacity declared per battery home, or the flat rate."""
     if isinstance(pricing, FlatGridServices):
         return f"flat, £{pricing.income_per_kw_per_year_gbp:.1f}/kW-yr"
     baseline = DeliveryBaseline.parse(pricing.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
     line = f"capacity at events, {pricing.band} band, {baseline} delivery baseline, {pricing.participation} participation"
-    declared, grace, multiplier = pricing.declared_kw_per_home, pricing.grace_factor, pricing.penalisation_multiplier
-    if declared is None or grace is None or multiplier is None:
+    declaration = _declaration(pricing)
+    if declaration is None:
         return line
     return (
-        f"{line}, {declared:.1f} kW declared per battery home under a {grace:.0%} grace and a penalisation "
-        f"multiplier of {multiplier:g}"
+        f"{line}, {declaration.kw_per_home:g} kW declared per battery home under a {_percent(declaration.grace)} "
+        f"grace and a penalisation multiplier of {declaration.multiplier:g}"
     )
 
 
@@ -471,8 +492,8 @@ def _at_events_rows(mean_label: str, p50_label: str, p90_label: str) -> _Rows[Gr
 
 
 @dataclass(frozen=True)
-class _ParticipationReading:
-    """How this window's table reads an events breakdown under one participation."""
+class _BreakdownReading:
+    """How this window's table reads an events breakdown: its rows and the note under them."""
 
     rows: _Rows[GridServicesIncome]
     """The breakdown's rows, after the fleet income."""
@@ -480,14 +501,14 @@ class _ParticipationReading:
     """The note under the table that says what the income leaves out or holds."""
 
 
-_PARTICIPATION_READINGS: Mapping[EventParticipation, _ParticipationReading] = {
-    EventParticipation.OBSERVED: _ParticipationReading(
+_PARTICIPATION_READINGS: Mapping[EventParticipation, _BreakdownReading] = {
+    EventParticipation.OBSERVED: _BreakdownReading(
         _at_events_rows("Per-event available capacity", "Capacity on 50% of event days", "Capacity on 90% of event days"),
         "*The income is gross of the evening self-use an event displaces, which householders then import; it "
         "is not netted off. That import is valued at each home's simulated tariff, £0 for a home simulated "
         "without one.*",
     ),
-    EventParticipation.DISPATCHED: _ParticipationReading(
+    EventParticipation.DISPATCHED: _BreakdownReading(
         _at_events_rows("Per-event metered delivery", "Delivery on 50% of event days", "Delivery on 90% of event days"),
         "*The fleet was simulated discharging through each drawn event window, so no displaced self-use is "
         f"reported beside the income. {ASSUMPTION_LABELS[OwnUseBasis.SIMULATED]} bills include the import the "
@@ -497,31 +518,31 @@ _PARTICIPATION_READINGS: Mapping[EventParticipation, _ParticipationReading] = {
 }
 """Under events pricing, this window's breakdown rows and note, by the pricing's participation."""
 
-_DECLARED_READING = _ParticipationReading(
+_DECLARED_READING = _BreakdownReading(
     _at_events_rows("Per-event paid delivery", "Paid delivery on 50% of event days", "Paid delivery on 90% of event days"),
     _PARTICIPATION_READINGS[EventParticipation.DISPATCHED].note,
 )
 """Under events pricing that declares a capacity per battery home, this window's breakdown rows and note: its delivery is paid delivery."""
 
 
-def _reading_of(pricing: GridServicesEventsConfig) -> _ParticipationReading:
+def _reading_of(pricing: GridServicesEventsConfig) -> _BreakdownReading:
     """How this window's table reads *pricing*'s breakdown: as paid delivery when it declares a capacity per battery home, else as its participation reads it."""
-    if pricing.declared_kw_per_home is not None:
+    if _declaration(pricing) is not None:
         return _DECLARED_READING
     return _PARTICIPATION_READINGS[pricing.participation]
 
 
 def _clawback_note(pricing: GridServicesEventsConfig) -> str:
     """The note under this window's table that says how *pricing*'s declaration pays each step; none when it declares no capacity."""
-    declared, grace, multiplier = pricing.declared_kw_per_home, pricing.grace_factor, pricing.penalisation_multiplier
-    if declared is None or grace is None or multiplier is None:
+    declaration = _declaration(pricing)
+    if declaration is None:
         return ""
-    full_pay_share = 1.0 - grace
+    full_pay = _percent(1.0 - declaration.grace)
     return (
-        f"\n*Paid delivery is each battery home's discharge in each step, capped at its declared {declared:.1f} kW; "
-        f"a step below {full_pay_share:.0%} of the declaration is paid at {full_pay_share:.0%} less {multiplier:g} "
-        "times its shortfall below that, and at nothing once that reaches 0 "
-        "(docs/cost-recovery-finance-model.md §8.1).*\n"
+        f"\n*Paid delivery is each battery home's discharge in each step, capped at its declared "
+        f"{declaration.kw_per_home:g} kW. A step delivering a share δ of the declaration below {full_pay} is paid "
+        f"its delivery times {full_pay} − {declaration.multiplier:g} × ({full_pay} − δ), and nothing once that "
+        "reaches 0 (docs/cost-recovery-finance-model.md §8.1).*\n"
     )
 
 
