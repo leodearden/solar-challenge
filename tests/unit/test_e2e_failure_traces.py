@@ -204,6 +204,20 @@ def test_a_test_that_fails_only_at_teardown_names_no_trace_directory_since_pytes
     assert _trace_section_count(run.result) == 2, "only test_fails_on_purpose's call and test_fails_in_setup's setup name one"
 
 
+def test_a_session_on_workers_names_in_its_header_the_one_directory_its_workers_keep_their_traces_in(
+    e2e_suite_with_playwright_stand_in: pytest.Pytester,
+) -> None:
+    """Each xdist worker configures itself in a process of its own, yet keeps its traces where the controller's header says."""
+    pytester = e2e_suite_with_playwright_stand_in
+
+    result = _run(pytester, "-n", "1", *_TRACING_ON_FAILURE, TRACE_ROOT_OPTION, str(pytester.path / "traces"))
+
+    result.assert_outcomes(failed=1, passed=2, errors=2)
+    [session_directory] = session_directories_named_in(result.outlines)
+    for test_name in ("test_fails_on_purpose", "test_fails_in_setup"):
+        assert _recorded(pytester.path, "received-output-paths", test_name).parent == session_directory
+
+
 def test_a_session_given_no_trace_root_leaves_output_path_as_pytest_playwright_gives_it_and_names_no_trace(
     e2e_suite_with_playwright_stand_in: pytest.Pytester,
 ) -> None:

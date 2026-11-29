@@ -34,8 +34,8 @@ net::ERR_NETWORK_CHANGED runs once more; docs/e2e-network-change-reruns.md
 says why.
 
 With TRACE_ROOT_OPTION, each session keeps its failed tests' Playwright traces in
-a directory of its own under that root, named in its header and in each failed
-test's report.
+a directory of its own under that root, its xdist workers' included, named in its
+header and in each failed test's report.
 
 It resolves `-n auto` to no workers in any session that names tests/e2e or a
 path under it, whatever else that session collects. So the suite runs serially
@@ -549,6 +549,7 @@ def page_errors(page) -> list[str]:
 
 _SESSION_TRACE_DIRECTORY = pytest.StashKey[Path]()
 _TEST_TRACE_DIRECTORY = pytest.StashKey[Path]()
+_CONTROLLERS_TRACE_DIRECTORY = "failure_trace_session_directory"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -575,7 +576,23 @@ def pytest_configure(config: pytest.Config) -> None:
             f"{TRACE_ROOT_OPTION} {root} keeps the traces pytest-playwright records, but --tracing is off or "
             "pytest-playwright is not installed; pass --tracing retain-on-failure"
         )
-    config.stash[_SESSION_TRACE_DIRECTORY] = session_trace_directory(root.absolute(), datetime.now(UTC), os.getpid())
+    config.stash[_SESSION_TRACE_DIRECTORY] = _session_trace_directory_of(config, root)
+
+
+def _session_trace_directory_of(config: pytest.Config, root: Path) -> Path:
+    """The controller's trace directory on an xdist worker, as pytest_configure_node hands it over, else one of this session's own under *root*."""
+    worker_input: dict[str, Any] | None = getattr(config, "workerinput", None)
+    if worker_input is not None:
+        return Path(worker_input[_CONTROLLERS_TRACE_DIRECTORY])
+    return session_trace_directory(root.absolute(), datetime.now(UTC), os.getpid())
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    """Hand each xdist worker, an xdist WorkerController here, the controller's trace directory, the one its header names."""
+    session_directory = node.config.stash.get(_SESSION_TRACE_DIRECTORY, None)
+    if session_directory is not None:
+        node.workerinput[_CONTROLLERS_TRACE_DIRECTORY] = str(session_directory)
 
 
 def pytest_report_header(config: pytest.Config) -> str | None:
