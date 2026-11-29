@@ -197,7 +197,7 @@ The whole 100-home fleet, from the repository root:
 
     uv run --locked --extra dev python scripts/measure_battery_sizing.py --workers 10
 
-Scaled from the 20-home run, expect about five times its wall clock, some 8 hours at 10
+Scaled from the 20-home run, expect about five times its wall clock, some 9 hours at 10
 workers on a host as loaded, and about five times its peak memory, some 50 GB in the
 script's own process, since it holds one projection's fleets of every home. It reads
 Bristol's TMY from the committed weather cache, and refuses a `--cache-dir` that holds no TMY
