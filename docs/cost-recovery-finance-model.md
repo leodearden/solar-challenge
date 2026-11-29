@@ -1121,9 +1121,9 @@ UC = MAX(MIN((MM − BM)/DC, POD), 0)·|DC| and POD 1, since NGED pays no
 over-delivery. Its worked example delivers 85.76% at g = 5% and m = 3, so
 PM = 0.95 − 3 × 0.0924 = 67.28%, and pays £25/MWh × 1/60 h × 4.288 MW × 0.6728 =
 £1.20 for the minute. The multiplier applies to the shortfall below 1 − g, so PM
-falls from 1 to about 1 − g just below that threshold, not to 1. g = 0 and m = 0
-is a pure cap. The simulator settles each battery home as its own flexible unit,
-at its results' step, which is NGED's one-minute metering period in every
+falls from 1 to about 1 − g just below that threshold, not smoothly to just
+under 1. g = 0 and m = 0 is a pure cap. The simulator settles each battery home
+as its own flexible unit, at its results' step, which is NGED's one-minute metering period in every
 scenario. NGED settles an aggregator's flexible unit: the homes' summed delivery
 against their summed declaration. Per-home settlement can differ from that in
 either direction, because the pay share min(δ, 1)·PM(δ) jumps at 1 − g and is
