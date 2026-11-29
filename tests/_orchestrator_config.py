@@ -8,6 +8,7 @@ Usage::
 
     from tests._orchestrator_config import (
         VERIFY_SLOTS,
+        configured_project_root,
         git_config,
         lane_command,
         lane_commands,
@@ -23,6 +24,7 @@ Usage::
     test_command = verify_command(project_root, "test_command")
     test_command_pytest_arguments = pytest_arguments(test_command)
     worker_cap = verify_env(project_root).get("PYTEST_XDIST_AUTO_NUM_WORKERS")
+    main_checkout = configured_project_root(project_root)
     verify_commands = [verify_command(project_root, slot) for slot in VERIFY_SLOTS]
     e2e_job = lane_command(project_root, "e2e")
     e2e_suite_step = lane_job_steps(project_root, "e2e").suite
@@ -116,6 +118,19 @@ def verify_env(project_root: Path) -> dict[str, str]:
         "quote each value, as in PYTEST_XDIST_AUTO_NUM_WORKERS: \"8\""
     )
     return dict(env)
+
+
+def configured_project_root(project_root: Path) -> Path:
+    """Return the top-level `project_root` of *project_root*'s yaml: the main checkout dark-factory runs the project from.
+
+    It asserts, naming the value it found, that the value is an absolute path string.
+    """
+    value = _load_orchestrator_config(project_root).get("project_root")
+    assert isinstance(value, str) and Path(value).is_absolute(), (
+        f"dark-factory-orchestrator.yaml's project_root is {value!r} (None if the yaml lacks it), not the absolute "
+        "path of the main checkout dark-factory runs the project from"
+    )
+    return Path(value)
 
 
 def pytest_arguments(command: OrchestratorCommand) -> tuple[str, ...]:
