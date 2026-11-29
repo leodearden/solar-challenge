@@ -11,7 +11,8 @@ metered on its drawn event days: under the capacity baseline, its battery homes'
 (TestCapacityMetering, §9 B8); under the operational baseline, the fall in their net import below its mean
 over the nearest eligible days with no event (TestOperationalMetering, §9 B9).  A capacity declared per
 battery home is read only for a fleet dispatched on the capacity baseline
-(TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline).
+(TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline), and each home is then paid each step's
+discharge capped at it, less NGED's clawback (TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback).
 """
 
 import dataclasses
@@ -580,6 +581,103 @@ class TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline:
         self, undeclared: GridServicesEventsConfig
     ) -> None:
         assert dataclasses.replace(undeclared, **dict.fromkeys(_DECLARATION_FIELDS)) == undeclared
+
+
+_DECLARED = dataclasses.replace(_CAPACITY, **_A_DECLARATION)
+_PURE_CAP = dataclasses.replace(_CAPACITY, declared_kw_per_home=1.0, grace_factor=0.0, penalisation_multiplier=0.0)
+
+
+def _declared_delivery_kw(cfg: GridServicesEventsConfig, discharge_kw_by_day: Mapping[date, float]) -> tuple[float, ...]:
+    """The per-window delivery *cfg* prices for one battery home discharging each drawn day's kW through that day's window."""
+    home = _metered_home({(_WINDOW, day): kw for day, kw in discharge_kw_by_day.items()})
+    return compute_grid_services_at_events(_enrolled_fleet(cfg, home), cfg).per_window_avail_kw
+
+
+class TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback:
+    """Each battery home is paid, in each step, its discharge capped at its declared C kW times PM, which is 1 when the step delivers at least 1 − g of C, else max(0, (1 − g) − m·(1 − g − δ)) for δ = discharge / C.
+
+    The formula and its worked examples are ENA Open Networks' Standardised DNO Settlement Methodology v1.0
+    §4.2, which NGED's guidance for flexibility service providers cites; docs/cost-recovery-finance-model.md
+    §8.1 reads it.  Every drawn day below delivers the same kW through its window's three hourly steps unless a
+    test says otherwise, so the day's paid delivery is that step's.
+    """
+
+    @pytest.mark.parametrize(
+        ("discharge_kw", "paid_kw"),
+        [
+            pytest.param(2.5, 1.0, id="over-delivery-is-not-paid"),
+            pytest.param(0.96, 0.96, id="within-the-grace-pays-in-full"),
+            pytest.param(0.8576, 0.8576 * 0.6728, id="ena-worked-example-85.76pc"),
+            pytest.param(0.80, 0.80 * 0.50, id="ena-80pc"),
+            pytest.param(0.2, 0.0, id="the-penalty-floors-at-0"),
+        ],
+    )
+    def test_a_step_is_paid_its_capped_delivery_times_its_penalisation(self, discharge_kw: float, paid_kw: float) -> None:
+        paid = _declared_delivery_kw(_DECLARED, dict.fromkeys(_drawn(_DECLARED), discharge_kw))
+
+        assert paid == pytest.approx((paid_kw,))
+
+    def test_each_step_is_settled_on_its_own_not_the_window_s_mean(self) -> None:
+        drawn = _drawn(_DECLARED)
+        index = _january().generation.index
+        hour_kw = {16: 2.5, 17: 2.5, 18: 0.0}
+        discharge = pd.Series(
+            [hour_kw[stamp.hour] if stamp.date() in drawn and stamp.hour in hour_kw else 7.0 for stamp in index],
+            index=index,
+        )
+        home = _january(battery_discharge=discharge)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(_DECLARED, home), _DECLARED)
+
+        # (1.0 + 1.0 + 0) kW over 3 h; the window's mean, 1.667 kW, would have been paid 1.0.
+        assert breakdown.per_window_avail_kw == pytest.approx((2.0 / 3,))
+
+    @pytest.mark.parametrize(("discharge_kw", "paid_kw"), [(0.5, 0.5), (2.5, 1.0)])
+    def test_no_grace_and_no_multiplier_is_a_pure_cap(self, discharge_kw: float, paid_kw: float) -> None:
+        paid = _declared_delivery_kw(_PURE_CAP, dict.fromkeys(_drawn(_PURE_CAP), discharge_kw))
+
+        assert paid == pytest.approx((paid_kw,))
+
+    def _three_days(self, cfg: GridServicesEventsConfig) -> FleetResults:
+        """One battery home discharging 2.5, 0.96 and 0.80 kW through January's three drawn days' windows: paid 1.0, 0.96 and 0.40 kW under _DECLARED's declaration."""
+        days = _drawn(cfg)
+        assert len(days) == 3
+        home = _metered_home({(_WINDOW, day): kw for day, kw in zip(days, (2.5, 0.96, 0.80), strict=True)})
+        return _enrolled_fleet(cfg, home)
+
+    def test_the_reliability_figures_rank_the_drawn_days_paid_delivery(self) -> None:
+        breakdown = compute_grid_services_at_events(self._three_days(_DECLARED), _DECLARED)
+
+        assert breakdown.per_window_avail_kw == pytest.approx(((1.0 + 0.96 + 0.40) / 3,))
+        assert breakdown.per_window_avail_p50_kw == pytest.approx((0.96,)), "the ⌈0.5·3⌉ = 2nd largest"
+        assert breakdown.per_window_avail_p90_kw == pytest.approx((0.40,)), "the ⌈0.9·3⌉ = 3rd largest"
+
+    def test_the_income_books_the_mean_paid_delivery(self) -> None:
+        cfg = dataclasses.replace(
+            _DECLARED,
+            availability_gbp_per_kw_per_event=0.0,
+            utilisation_gbp_per_mwh=214.0,
+            utilisation_factor=1.0,
+            aggregator_share=0.25,
+        )
+        fleet = self._three_days(cfg)
+
+        breakdown = compute_grid_services_at_events(fleet, cfg)
+
+        # Mean paid delivery × 3 h × £0.214/kWh × 12 events a year, net of the 25% aggregator share.
+        assert breakdown.annual_income_gbp == pytest.approx((1.0 + 0.96 + 0.40) / 3 * 3 * 0.214 * 12 * 0.75)
+        assert breakdown.annual_income_gbp == cfg.annual_income_gbp(fleet)
+
+    def test_each_battery_home_is_settled_against_its_own_declaration(self) -> None:
+        drawn = _drawn(_DECLARED)
+        home_a = _metered_home({(_WINDOW, day): 2.5 for day in drawn})
+        home_b = _metered_home({(_WINDOW, day): 0.5 for day in drawn})
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(_DECLARED, home_a, home_b), _DECLARED)
+
+        # Home A is paid its 1.0 kW cap and home B 0.5 × max(0, 0.95 − 3 × 0.45) = 0; settled as one unit of 2 kW,
+        # their 3.0 kW would have been paid 2.0.
+        assert breakdown.per_window_avail_kw == pytest.approx((1.0,))
 
 
 _OPERATIONAL = GridServicesEventsConfig(participation=EventParticipation.DISPATCHED)
