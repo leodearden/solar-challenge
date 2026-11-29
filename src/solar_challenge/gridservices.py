@@ -1478,7 +1478,8 @@ def compute_grid_services_at_events(
       the capacity baseline, ``D(d) = Σ_home Σ_{t∈d∩w} discharge(t)·Δt / h``, or
       ``paid(t)`` in place of ``discharge(t)`` when *cfg* declares a capacity per
       battery home, each step capped at it less NGED's clawback
-      (docs/cost-recovery-finance-model.md §8.1); under the operational baseline, ``D(d) = max(0, B(d) − N(d))``, where
+      (docs/cost-recovery-finance-model.md §8.1); under the operational
+      baseline, ``D(d) = max(0, B(d) − N(d))``, where
       ``N(d) = Σ_home mean_{t∈d∩w}(grid_import − grid_export)`` and ``B(d)`` is
       N's mean over the :data:`OPERATIONAL_BASELINE_DAYS` eligible days with no
       event of any window nearest before *d*, completed with the nearest after.
