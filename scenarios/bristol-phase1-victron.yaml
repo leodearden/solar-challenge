@@ -31,9 +31,10 @@ location:
   name: Bristol, UK
 
 # Full calendar year — board artifact showing the annual time-shift value.
-# A shorter --start/--end window must hold an eligible weekday (a November to
-# February Monday to Friday) with no drawn event: the operational delivery
-# baseline meters each event day against such a day, so one weekday is refused.
+# A shorter --start/--end window must hold a working day with no drawn event:
+# the operational delivery baseline meters each event day against such days, so
+# a period without one is refused. With fewer than five of them in an event
+# day's sixty-day lookback, that day delivers 0.
 period:
   start_date: "2024-01-01"
   end_date: "2024-12-31"
