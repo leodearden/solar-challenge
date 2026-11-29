@@ -9,6 +9,7 @@ test checks that pytest-playwright really writes the trace where the session's
 output says it is.
 """
 
+import os
 import zipfile
 from pathlib import Path
 
@@ -37,6 +38,18 @@ def test_passes(page):
 """
 
 
+@pytest.fixture(scope="module")
+def playwright_browsers_path() -> str:
+    """The directory this session's Playwright launches its browsers from, read before pytester moves HOME.
+
+    It is PLAYWRIGHT_BROWSERS_PATH, or ms-playwright in the user's cache directory,
+    as Playwright resolves it on Linux. A pytester session runs with HOME at its own
+    directory, where no browser is installed; module scope sets this up before pytester.
+    """
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(Path(cache) / "ms-playwright")
+
+
 def _suite_step_arguments(project_root: Path, trace_root: Path) -> list[str]:
     """Return the e2e suite step's pytest arguments, run on the pytester session's e2e/ and keeping its traces under *trace_root*."""
     suite = lane_job_steps(project_root, "e2e").suite
@@ -50,8 +63,14 @@ def _suite_step_arguments(project_root: Path, trace_root: Path) -> list[str]:
 
 
 def test_through_the_lane_suite_steps_options_a_failing_test_leaves_exactly_one_trace_and_a_passing_one_none(
-    pytester_laid_out_as_the_e2e_suite: pytest.Pytester, sessions_temp_dir: Path, project_root: Path, tmp_path: Path
+    pytester_laid_out_as_the_e2e_suite: pytest.Pytester,
+    sessions_temp_dir: Path,
+    project_root: Path,
+    tmp_path: Path,
+    playwright_browsers_path: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", playwright_browsers_path)
     trace_root = tmp_path / "traces"
     pytester_laid_out_as_the_e2e_suite.makepyfile(**{"e2e/test_deliberate": DELIBERATE})
 
