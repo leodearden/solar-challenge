@@ -16,11 +16,9 @@ from pathlib import Path
 import pytest
 
 from tests._orchestrator_config import lane_job_steps, pytest_arguments
-from tests.e2e._failure_traces import TRACE_ROOT_OPTION
+from tests.e2e._failure_traces import TRACE_ROOT_OPTION, session_directories_named_in
 
 _SUITE = "tests/e2e"
-
-_HEADER = "Playwright traces of failed tests: "
 
 _SESSION_TIMEOUT_SECS = 600
 
@@ -84,6 +82,4 @@ def test_through_the_lane_suite_steps_options_a_failing_test_leaves_exactly_one_
     result.stdout.fnmatch_lines(
         ["*_ test_fails_on_purpose?chromium? _*", "*- Playwright trace -*", f"*{trace.parent}*"]
     )
-    assert [line.removeprefix(_HEADER) for line in result.outlines if line.startswith(_HEADER)] == [
-        str(trace.parent.parent)
-    ]
+    assert session_directories_named_in(result.outlines) == [trace.parent.parent]

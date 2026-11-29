@@ -82,7 +82,7 @@ from tests._server_drawn_badges import dashboard_macros_of
 from tests._synthetic_weather import synthetic_tmy
 from tests._web_app import build_test_app, database_of, run_storage_of
 from tests._web_runs import store_fleet_run, store_home_run
-from tests.e2e._failure_traces import TRACE_ROOT_OPTION, session_trace_directory, trace_section
+from tests.e2e._failure_traces import TRACE_ROOT_OPTION, session_trace_directory, trace_header, trace_section
 from tests.e2e._run_history_requests import hold_requests, is_runs_list_request
 
 if TYPE_CHECKING:
@@ -581,7 +581,7 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_report_header(config: pytest.Config) -> str | None:
     """Name the session's trace directory, if it has one, at the top of its output."""
     session_directory = config.stash.get(_SESSION_TRACE_DIRECTORY, None)
-    return None if session_directory is None else f"Playwright traces of failed tests: {session_directory}"
+    return None if session_directory is None else trace_header(session_directory)
 
 
 @pytest.fixture
