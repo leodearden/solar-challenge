@@ -411,6 +411,17 @@ class GridServicesEventsConfig:
             least 0, or ``None`` for no limit; read only when the fleet is
             dispatched.  It does not curtail PV export in a step in which the
             battery exports nothing.
+        declared_kw_per_home: The kW each battery home declares for its events, a
+            finite number above 0, against which each step's discharge is capped
+            and clawed back (docs/cost-recovery-finance-model.md §8.1); or ``None``
+            for no declaration, its delivery paid uncapped.
+        grace_factor: The fraction of the declaration a step may fall short of and
+            still be paid in full, in ``[0, 1]``; set exactly when
+            *declared_kw_per_home* is.
+        penalisation_multiplier: How many times its shortfall below the grace a
+            step's pay loses, a finite number of at least 0; set exactly when
+            *declared_kw_per_home* is.  A declaration is read only when the fleet
+            is dispatched on the capacity delivery baseline.
     """
 
     band: GridServicesBand = GridServicesBand.CENTRAL
@@ -423,17 +434,23 @@ class GridServicesEventsConfig:
     participation: EventParticipation = EventParticipation.OBSERVED
     event_day_seed: int = 0
     site_export_limit_kw: Optional[float] = None
+    declared_kw_per_home: Optional[float] = None
+    grace_factor: Optional[float] = None
+    penalisation_multiplier: Optional[float] = None
 
     def __post_init__(self) -> None:
-        """Read the numbers through number_fields in declaration order, holding what they read, and hold the band and the participation as the members they name, then refuse an unknown band, delivery baseline or participation, or no event windows, raising ConfigurationError."""
+        """Read the numbers through number_fields in declaration order, holding what they read, and hold the band and the participation as the members they name, then refuse an unknown band, delivery baseline or participation, no event windows, or a declaration that is partial or not dispatched on the capacity baseline, raising ConfigurationError."""
         read_field(self, "aggregator_share", as_finite_float, Interval(0, 1, high_open=True))
         read_field(self, "utilisation_factor", as_finite_float, UNIT_INTERVAL)
         read_field(self, "availability_gbp_per_kw_per_event", as_finite_float, NON_NEGATIVE, optional=True)
         read_field(self, "utilisation_gbp_per_mwh", as_finite_float, NON_NEGATIVE, optional=True)
         read_field(self, "event_day_seed", as_whole_number, NON_NEGATIVE)
         read_field(self, "site_export_limit_kw", as_finite_float, NON_NEGATIVE, optional=True)
+        read_field(self, "declared_kw_per_home", as_finite_float, POSITIVE, optional=True)
+        read_field(self, "grace_factor", as_finite_float, UNIT_INTERVAL, optional=True)
+        read_field(self, "penalisation_multiplier", as_finite_float, NON_NEGATIVE, optional=True)
         object.__setattr__(self, "band", GridServicesBand.parse(self.band, what="GridServicesEventsConfig.band"))
-        DeliveryBaseline.parse(self.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
+        baseline = DeliveryBaseline.parse(self.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
         object.__setattr__(
             self,
             "participation",
@@ -442,6 +459,24 @@ class GridServicesEventsConfig:
         if not self.event_windows:
             raise ConfigurationError(
                 "GridServicesEventsConfig.event_windows must be a non-empty tuple"
+            )
+        declaration = (self.declared_kw_per_home, self.grace_factor, self.penalisation_multiplier)
+        if any(value is None for value in declaration) and any(value is not None for value in declaration):
+            raise ConfigurationError(
+                "GridServicesEventsConfig's declared_kw_per_home, grace_factor and penalisation_multiplier are set"
+                " together, the capacity NGED's clawback is assessed against, or all None for none; got"
+                f" declared_kw_per_home={self.declared_kw_per_home!r}, grace_factor={self.grace_factor!r},"
+                f" penalisation_multiplier={self.penalisation_multiplier!r}"
+            )
+        if self.declared_kw_per_home is not None and self.participation is not EventParticipation.DISPATCHED:
+            raise ConfigurationError(
+                "GridServicesEventsConfig.declared_kw_per_home is read only when the fleet is dispatched on the"
+                f" capacity delivery baseline; got participation={self.participation.value}"
+            )
+        if self.declared_kw_per_home is not None and baseline is not DeliveryBaseline.CAPACITY:
+            raise ConfigurationError(
+                "GridServicesEventsConfig.declared_kw_per_home is read only when the fleet is dispatched on the"
+                f" capacity delivery baseline; got delivery_baseline={baseline.value}"
             )
 
     def annual_income_gbp(self, fleet_results: "FleetResults") -> float:

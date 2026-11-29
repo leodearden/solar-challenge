@@ -1299,7 +1299,7 @@ class TestScenarioFileBlockKeys:
             read(data)
 
     def test_every_recognised_key_is_accepted(self, tmp_path: Path) -> None:
-        """A scenario setting every key of its location, period and finance blocks, and a seg block, parses to the values set; those blocks recognise no other key."""
+        """A scenario of a battery home setting every key of its location, period and finance blocks, and a seg block, parses to the values set; those blocks recognise no other key."""
         location: dict[str, Any] = {
             "latitude": 52.2,
             "longitude": -1.5,
@@ -1344,6 +1344,11 @@ class TestScenarioFileBlockKeys:
         }
         document = {
             **_SCENARIO,
+            "home": {
+                "pv": {"capacity_kw": 4.0},
+                "load": {"annual_consumption_kwh": 3400},
+                "battery": {"capacity_kwh": 5.0},
+            },
             "location": location,
             "seg": {"rate_pence_per_kwh": 5.5},
             "finance": finance,
