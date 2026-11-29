@@ -155,12 +155,14 @@ to no workers, so even a command that passes `-n auto` runs it serially.
   run. Each prefix is sized as a generous multiple of its step's run, not at the run. The suite
   step runs its tests serially, at the lane's idle priority, so its run grows with the host's
   load as well as with the suite. Its `timeout` gives each test it collects the per-test budget
-  `tests/unit/test_e2e_lane.py` states, and that test fails the per-task verify once the suite
-  outgrows the bound, rather than the lane killing a green run before pytest reports. That
-  budget follows the slowest pace a lane pass has been measured at, with headroom, not a typical
-  pace (task 1569 measured the lane's own passes), because a serial run slows steeply as the
-  host's load rises: a budget below the pace the lane meets would let the suite outgrow the
-  bound while that test stays green. No check compares a lane pass's pace with the budget. A
+  `tests/_e2e_serial_budget.py` states, and `tests/unit/test_e2e_lane.py` fails the per-task
+  verify once the suite outgrows the bound, rather than the lane killing a green run before
+  pytest reports. That budget follows the slowest pace a lane pass has been measured at, with
+  headroom, not a typical pace (task 1569 measured the lane's own passes), because a serial run
+  slows steeply as the host's load rises: a budget below the pace the lane meets would let the
+  suite outgrow the bound while that test stays green. The same budget bounds the pytest
+  session `tests/e2e/test_failure_traces.py` starts in the lane. No check compares a lane
+  pass's pace with the budget. A
   pass slower than the budget that still ends inside the bound raises nothing, so a slower pace
   first shows when the step's `timeout` kills passes and the lane files a task for them that
   names no test. Whoever triages that task reads each pass's pace from the record directories
@@ -171,6 +173,21 @@ to no workers, so even a command that passes `-n auto` runs it serially.
   job declares no outage probe, since its suite needs no live service. The lane contract probes
   collect only the suite step (`tests/_lane_collection.py::collect_lane_job`), so no verify runs
   the install, and `tests/unit/test_e2e_lane.py` checks that the job keeps it.
+  The suite step passes `--tracing retain-on-failure`, and its `--failure-trace-root` names a
+  directory under the main checkout's git-ignored `data/`, `data/e2e-traces`, so each pytest
+  session keeps the Playwright trace of each failed test in a directory of its own,
+  `<root>/<UTC start>Z-<pid>/<test slug>/trace.zip`, and a page load's timeout shows where its
+  time went. The detect run and a confirm re-run are separate sessions, each naming its
+  directory in the header of its own log (`detect.log`, `confirm.log`), and each failed test's
+  `Playwright trace` section names the test's directory. The traces stay out of the lane's
+  worktree, whose reset deletes untracked files before every pass, and out of pytest-playwright's
+  `--output`, which it wipes at every session start. They stay out of
+  `data/orchestrator/offline-lane` too, where dark-factory's record store reads every
+  subdirectory as a lane job's records. Nothing prunes `data/e2e-traces`, so a red pass's traces
+  outlive its 60-day pass record. Open one with
+  `uv run --locked --extra dev --extra web --extra e2e playwright show-trace <file>`.
+  `tests/unit/test_e2e_lane.py` pins the two options, and `tests/e2e/test_failure_traces.py`
+  checks with real Playwright that a failing test leaves exactly one trace and a passing one none.
 - **`pvgis`.** The PVGIS contract tests, `tests/integration/test_pvgis.py`. They check PVGIS's
   live TMY, so a change in PVGIS or pvlib is seen and an outage is never a silent green. One of
   them also checks that the Bristol TMY committed under `tests/fixtures/weather_cache`, which

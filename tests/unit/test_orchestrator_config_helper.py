@@ -16,6 +16,7 @@ import yaml
 from tests._orchestrator_config import (
     LaneJobSteps,
     OrchestratorCommand,
+    configured_project_root,
     git_config,
     lane_command,
     lane_commands,
@@ -144,6 +145,32 @@ def test_a_slot_that_is_not_a_verify_slot_fails_naming_it_though_the_yaml_holds_
         verify_command(tmp_path, "check_command")
 
     assert "'check_command'" in str(failure.value)
+
+
+def test_the_configured_project_root_is_the_yamls_top_level_project_root_as_a_path(tmp_path: Path) -> None:
+    _write_orchestrator_config(tmp_path, {"project_root": "/srv/checkout"})
+
+    assert configured_project_root(tmp_path) == Path("/srv/checkout")
+
+
+@pytest.mark.parametrize(
+    ("config", "value_found"),
+    (
+        pytest.param({}, None, id="absent"),
+        pytest.param({"project_root": None}, None, id="null"),
+        pytest.param({"project_root": 42}, 42, id="not-a-string"),
+        pytest.param({"project_root": "checkout"}, "checkout", id="relative-path"),
+    ),
+)
+def test_a_project_root_that_is_not_an_absolute_path_string_fails_naming_the_value_found(
+    tmp_path: Path, config: Mapping[str, object], value_found: object
+) -> None:
+    _write_orchestrator_config(tmp_path, config)
+
+    with pytest.raises(AssertionError) as failure:
+        configured_project_root(tmp_path)
+
+    assert repr(value_found) in str(failure.value)
 
 
 def test_a_lane_job_with_neither_cwd_nor_enabled_is_its_command_verbatim_run_in_the_project_root_offline(
