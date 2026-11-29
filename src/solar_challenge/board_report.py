@@ -377,11 +377,18 @@ class FlexBlock:
 
 
 def _model_line(pricing: FlatGridServices | GridServicesEventsConfig) -> str:
-    """*pricing*'s model as the board reads it: the events model with its band, delivery baseline and participation, or the flat rate."""
+    """*pricing*'s model as the board reads it: the events model with its band, delivery baseline, participation and any capacity declared per battery home, or the flat rate."""
     if isinstance(pricing, FlatGridServices):
         return f"flat, £{pricing.income_per_kw_per_year_gbp:.1f}/kW-yr"
     baseline = DeliveryBaseline.parse(pricing.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
-    return f"capacity at events, {pricing.band} band, {baseline} delivery baseline, {pricing.participation} participation"
+    line = f"capacity at events, {pricing.band} band, {baseline} delivery baseline, {pricing.participation} participation"
+    declared, grace, multiplier = pricing.declared_kw_per_home, pricing.grace_factor, pricing.penalisation_multiplier
+    if declared is None or grace is None or multiplier is None:
+        return line
+    return (
+        f"{line}, {declared:.1f} kW declared per battery home under a {grace:.0%} grace and a penalisation "
+        f"multiplier of {multiplier:g}"
+    )
 
 
 def _refuse_projections_over_different_asset_lives(sections: Sequence[AssumptionSection]) -> int:
@@ -490,16 +497,43 @@ _PARTICIPATION_READINGS: Mapping[EventParticipation, _ParticipationReading] = {
 }
 """Under events pricing, this window's breakdown rows and note, by the pricing's participation."""
 
+_DECLARED_READING = _ParticipationReading(
+    _at_events_rows("Per-event paid delivery", "Paid delivery on 50% of event days", "Paid delivery on 90% of event days"),
+    _PARTICIPATION_READINGS[EventParticipation.DISPATCHED].note,
+)
+"""Under events pricing that declares a capacity per battery home, this window's breakdown rows and note: its delivery is paid delivery."""
+
+
+def _reading_of(pricing: GridServicesEventsConfig) -> _ParticipationReading:
+    """How this window's table reads *pricing*'s breakdown: as paid delivery when it declares a capacity per battery home, else as its participation reads it."""
+    if pricing.declared_kw_per_home is not None:
+        return _DECLARED_READING
+    return _PARTICIPATION_READINGS[pricing.participation]
+
+
+def _clawback_note(pricing: GridServicesEventsConfig) -> str:
+    """The note under this window's table that says how *pricing*'s declaration pays each step; none when it declares no capacity."""
+    declared, grace, multiplier = pricing.declared_kw_per_home, pricing.grace_factor, pricing.penalisation_multiplier
+    if declared is None or grace is None or multiplier is None:
+        return ""
+    full_pay_share = 1.0 - grace
+    return (
+        f"\n*Paid delivery is each battery home's discharge in each step, capped at its declared {declared:.1f} kW; "
+        f"a step below {full_pay_share:.0%} of the declaration is paid at {full_pay_share:.0%} less {multiplier:g} "
+        "times its shortfall below that, and at nothing once that reaches 0 "
+        "(docs/cost-recovery-finance-model.md §8.1).*\n"
+    )
+
 
 def _window_table(grid_services: GridServicesIncome) -> str:
-    """This window's fleet income, then under events pricing its breakdown and the notes that read it, as its participation reads them."""
+    """This window's fleet income, then under events pricing its breakdown and the notes that read it, as its participation and any declaration read them."""
     heading = "### This window's fleet, the same under every assumption"
     pricing = grid_services.pricing
     if not isinstance(pricing, GridServicesEventsConfig):
         return _table(heading, "Metric", ["Value"], _FLEET_INCOME_ROWS, [grid_services])
-    reading = _PARTICIPATION_READINGS[pricing.participation]
+    reading = _reading_of(pricing)
     table = _table(heading, "Metric", ["Value"], _FLEET_INCOME_ROWS + reading.rows, [grid_services])
-    notes = f"\n{reading.note}\n"
+    notes = f"\n{reading.note}\n{_clawback_note(pricing)}"
     if len(_at_events(grid_services).per_window_avail_kw) > 1:
         notes += "\n*— is one event window's figure, which does not sum over several windows.*\n"
     return table + notes
@@ -604,7 +638,10 @@ def generate_finance_report(
     delivery, the delivery on 50% and on 90% of event days and the battery
     export per event, read the same way, the displaced self-use rows reading
     not reported, and a note that the Physics bills include the import the
-    events caused and the Spreadsheet bills do not.
+    events caused and the Spreadsheet bills do not.  When the pricing declares
+    a capacity per battery home, the model line names the declaration, the
+    delivery rows read paid delivery, and a further note says how each step is
+    capped at the declaration and clawed back.
 
     The flexibility-value block shows the band's consulting time-shift.  Its
     grid-services row is *grid_services*' income per battery home and per kW
