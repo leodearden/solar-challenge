@@ -1,0 +1,121 @@
+# Bristol Phase 1 NGED LV — Board Fleet Scenario, NGED LV Scheduled Utilisation
+#
+# bristol-phase1-flex.yaml's fleet, tariff and finance, its grid services priced
+# as NGED's LV Scheduled Utilisation on the fleet enrolled: every November to
+# February weekday, 17:00 to 19:00 (Winter 2027/28, T11; T10 ran 16:00 to 20:00,
+# 2 Nov to 26 Feb).  The product is utilisation-only and pay-as-clear, priced at
+# T10's domestic-storage median award of £214/MWh and declared at 1 kW per
+# battery home, as Octopus's trades were.
+#
+# Delivery is measured on the capacity baseline, NGED's Fixed Reference and then
+# Zero at asset level: a battery home's whole discharge counts.  NGED's clawback
+# applies per minute: a 5% grace, a penalisation multiplier of 3, and no pay for
+# over-delivery (docs/cost-recovery-finance-model.md §8.1).
+#
+# events_per_year 87 is 2024's eligible weekdays, so every one is drawn and each
+# is booked once; another year's period books 87 against its own count.  Bank
+# holidays are not excluded.  Enrolment discharges each battery at full power
+# from the window's opening with no hold-back, so a battery that empties during
+# the window is paid nothing for the rest of it.
+#
+# The fleet earns this only if its feeders sit in an active NGED Constraint
+# Management Zone, which is unconfirmed; per Leo's ruling on task 1708
+# (2026-11-29), the scenario is not gated on that.
+#
+# Sources: NGED Connected Data Portal, "Flexibility – Trades Data and Results"
+# (trades_results_summary.csv, lv-long-term-trade-parameters.csv); NGED Guidance
+# for Flexibility Service Providers (Mar 2026) §6.2 and Appendix 1; NGED
+# "Baseline Approach for 2026/27 (T11)" (Sep 2026); ENA Open Networks
+# Standardised DNO Settlement Methodology v1.0 §4.2.
+
+name: Bristol Phase 1 NGED LV
+# Render the flexibility-value block at the central uncertainty estimate by default.
+# Override per-run with: solar-challenge finance run ... --flex-band high
+flex_band: central
+
+location:
+  latitude: 51.45
+  longitude: -2.58
+  timezone: Europe/London
+  altitude: 11.0
+  name: Bristol, UK
+
+# Full calendar year — board artifact showing the annual time-shift value.
+# Integration tests use a single injected winter day and annualise × 365.
+period:
+  start_date: "2024-01-01"
+  end_date: "2024-12-31"
+
+# Smart Export Guarantee: match bristol-phase1.yaml Octopus rate
+seg:
+  rate_pence_per_kwh: 4.1
+
+# Economy-7 tariff (matching bristol-arbitrage.yaml)
+# Economy 7 at its preset rates (tariff.PRESET_RATES) and off-peak window; set
+# off_peak_rate, peak_rate, off_peak_start or off_peak_end to override.
+tariff:
+  type: economy_7
+
+fleet_distribution:
+  n_homes: 100
+  seed: 42
+
+  pv:
+    capacity_kw:
+      type: shuffled_pool
+      values: [3.0, 4.0, 5.0, 6.0]
+      counts: [20, 40, 30, 10]
+    azimuth: 180
+    tilt: 35
+
+  # Fixed 5 kWh / 2.5 kW battery for every home.
+  # Grid charging target SOC 90% — fills the battery overnight at off-peak rate.
+  battery:
+    capacity_kwh: 5.0
+    max_charge_kw: 2.5
+    max_discharge_kw: 2.5
+    # TOU-optimised dispatch on Economy 7's clock (no peak_hours): it grid-charges in the
+    # tariff's cheap minutes and discharges in its expensive ones.
+    dispatch_strategy:
+      strategy_type: tou_optimized
+    grid_charging:
+      target_soc_fraction: 0.9
+      # The realistic forecast caps each night's fill at the charge the day's PV will not
+      # strand; pv_blind, the default, always fills to the target (docs/grid-charge-forecast.md).
+      forecast: trailing_14_days
+
+  load:
+    annual_consumption_kwh:
+      type: normal
+      mean: 3400
+      std: 800
+      min: 2000
+      max: 6000
+    use_stochastic: false
+
+# Financial parameters matching bristol-phase1.yaml baseline.
+# The grid_services_model block below prices NGED's LV Scheduled Utilisation
+#   as capacity at events (type: capacity_at_events) at its own rates, so the
+#   band is not read for them.
+finance:
+  standing_charge_pence_per_day: 60.0
+  own_use_rate_pence_per_kwh: 15.0
+  retained_cash_floor_per_home_per_year_gbp: 27.0
+  # NGED LV Scheduled Utilisation, enrolled; the header says where each figure comes from.
+  grid_services_model:
+    type: capacity_at_events
+    participation: dispatched
+    delivery_baseline: capacity
+    aggregator_share: 0.25
+    availability_gbp_per_kw_per_event: 0.0
+    utilisation_gbp_per_mwh: 214.0
+    utilisation_factor: 1.0
+    declared_kw_per_home: 1.0
+    grace_factor: 0.05
+    penalisation_multiplier: 3.0
+    event_windows:
+      - months: [11, 12, 1, 2]
+        weekdays: [0, 1, 2, 3, 4]
+        hours: [17, 18]
+        events_per_year: 87
+        event_hours: 2.0

@@ -59,11 +59,12 @@ Key public symbols:
 import math
 import warnings
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields
 from datetime import date, timedelta
 from enum import StrEnum
 from fractions import Fraction
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple, Optional, TypeAlias, TypeVar
 
 import numpy as np
@@ -411,6 +412,17 @@ class GridServicesEventsConfig:
             least 0, or ``None`` for no limit; read only when the fleet is
             dispatched.  It does not curtail PV export in a step in which the
             battery exports nothing.
+        declared_kw_per_home: The kW each battery home declares for its events, a
+            finite number above 0, against which each step's discharge is capped
+            and clawed back (docs/cost-recovery-finance-model.md §8.1); or ``None``
+            for no declaration, its delivery paid uncapped.
+        grace_factor: The fraction of the declaration a step may fall short of and
+            still be paid in full, in ``[0, 1]``; set exactly when
+            *declared_kw_per_home* is.
+        penalisation_multiplier: How many times its shortfall below the grace a
+            step's pay loses, a finite number of at least 0; set exactly when
+            *declared_kw_per_home* is.  A declaration is read only when the fleet
+            is dispatched on the capacity delivery baseline.
     """
 
     band: GridServicesBand = GridServicesBand.CENTRAL
@@ -423,17 +435,23 @@ class GridServicesEventsConfig:
     participation: EventParticipation = EventParticipation.OBSERVED
     event_day_seed: int = 0
     site_export_limit_kw: Optional[float] = None
+    declared_kw_per_home: Optional[float] = None
+    grace_factor: Optional[float] = None
+    penalisation_multiplier: Optional[float] = None
 
     def __post_init__(self) -> None:
-        """Read the numbers through number_fields in declaration order, holding what they read, and hold the band and the participation as the members they name, then refuse an unknown band, delivery baseline or participation, or no event windows, raising ConfigurationError."""
+        """Read the numbers through number_fields in declaration order, holding what they read, and hold the band and the participation as the members they name, then refuse an unknown band, delivery baseline or participation, no event windows, or a declaration that is partial or not dispatched on the capacity baseline, raising ConfigurationError."""
         read_field(self, "aggregator_share", as_finite_float, Interval(0, 1, high_open=True))
         read_field(self, "utilisation_factor", as_finite_float, UNIT_INTERVAL)
         read_field(self, "availability_gbp_per_kw_per_event", as_finite_float, NON_NEGATIVE, optional=True)
         read_field(self, "utilisation_gbp_per_mwh", as_finite_float, NON_NEGATIVE, optional=True)
         read_field(self, "event_day_seed", as_whole_number, NON_NEGATIVE)
         read_field(self, "site_export_limit_kw", as_finite_float, NON_NEGATIVE, optional=True)
+        read_field(self, "declared_kw_per_home", as_finite_float, POSITIVE, optional=True)
+        read_field(self, "grace_factor", as_finite_float, UNIT_INTERVAL, optional=True)
+        read_field(self, "penalisation_multiplier", as_finite_float, NON_NEGATIVE, optional=True)
         object.__setattr__(self, "band", GridServicesBand.parse(self.band, what="GridServicesEventsConfig.band"))
-        DeliveryBaseline.parse(self.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
+        baseline = DeliveryBaseline.parse(self.delivery_baseline, what="GridServicesEventsConfig.delivery_baseline")
         object.__setattr__(
             self,
             "participation",
@@ -442,6 +460,24 @@ class GridServicesEventsConfig:
         if not self.event_windows:
             raise ConfigurationError(
                 "GridServicesEventsConfig.event_windows must be a non-empty tuple"
+            )
+        declaration = (self.declared_kw_per_home, self.grace_factor, self.penalisation_multiplier)
+        if any(value is None for value in declaration) and any(value is not None for value in declaration):
+            raise ConfigurationError(
+                "GridServicesEventsConfig's declared_kw_per_home, grace_factor and penalisation_multiplier are set"
+                " together, the capacity NGED's clawback is assessed against, or all None for none; got"
+                f" declared_kw_per_home={self.declared_kw_per_home!r}, grace_factor={self.grace_factor!r},"
+                f" penalisation_multiplier={self.penalisation_multiplier!r}"
+            )
+        if self.declared_kw_per_home is not None and self.participation is not EventParticipation.DISPATCHED:
+            raise ConfigurationError(
+                "GridServicesEventsConfig.declared_kw_per_home is read only when the fleet is dispatched on the"
+                f" capacity delivery baseline; got participation={self.participation.value}"
+            )
+        if self.declared_kw_per_home is not None and baseline is not DeliveryBaseline.CAPACITY:
+            raise ConfigurationError(
+                "GridServicesEventsConfig.declared_kw_per_home is read only when the fleet is dispatched on the"
+                f" capacity delivery baseline; got delivery_baseline={baseline.value}"
             )
 
     def annual_income_gbp(self, fleet_results: "FleetResults") -> float:
@@ -841,31 +877,48 @@ def _displaced_self_use(event_days: _PerHomeEventDays) -> _DisplacedSelfUse:
     )
 
 
-def _home_window_days(sim: "SimulationResults", window: EventWindow, step_hours: float) -> pd.DataFrame:
+def _paid_kw(discharge_kw: npt.NDArray[np.float64], cfg: GridServicesEventsConfig) -> npt.NDArray[np.float64]:
+    """Each step's discharge *cfg* pays for (kW): the discharge itself when *cfg* declares no capacity, else capped at the declaration less NGED's clawback (docs/cost-recovery-finance-model.md §8.1)."""
+    declared, grace, multiplier = cfg.declared_kw_per_home, cfg.grace_factor, cfg.penalisation_multiplier
+    if declared is None or grace is None or multiplier is None:
+        return discharge_kw
+    delivered_share = discharge_kw / declared
+    full_pay_share = 1.0 - grace
+    penalisation = np.where(
+        delivered_share >= full_pay_share,
+        1.0,
+        np.maximum(0.0, full_pay_share - multiplier * (full_pay_share - delivered_share)),
+    )
+    return np.clip(discharge_kw, 0.0, declared) * penalisation
+
+
+_PaidKw: TypeAlias = Callable[[npt.NDArray[np.float64]], npt.NDArray[np.float64]]
+"""Each step's battery discharge (kW) read as the kW a pricing pays for, as :func:`_paid_kw` reads it under one pricing."""
+
+
+def _home_window_days(
+    sim: "SimulationResults", window: EventWindow, step_hours: float, paid_kw: Optional[_PaidKw] = None
+) -> pd.DataFrame:
     """One home's rows in *window*, each lasting *step_hours*, grouped by local date, indexed by date in date order.
 
     Columns: discharge_kwh, the battery discharge over the day's rows (kWh);
     export_kwh, the battery export over them (kWh), 0 for a home whose results hold
-    no ``battery_export``; and net_import_kw, the mean of grid_import − grid_export
-    over them (kW).
+    no ``battery_export``; net_import_kw, the mean of grid_import − grid_export
+    over them (kW); and, given *paid_kw*, paid_kwh, the discharge it pays for over
+    them (kWh).
     """
     index = sim.battery_discharge.index
     rows = np.flatnonzero(window.mask(index).to_numpy())
+    discharge_kw = sim.battery_discharge.to_numpy(dtype=float)[rows]
     export_kw = np.zeros(len(rows)) if sim.battery_export is None else sim.battery_export.to_numpy(dtype=float)[rows]
+    sums = {"discharge_kwh": discharge_kw * step_hours, "export_kwh": export_kw * step_hours}
+    if paid_kw is not None:
+        sums["paid_kwh"] = paid_kw(discharge_kw) * step_hours
+    net_import_kw = (sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float))[rows]
     return (
-        pd.DataFrame(
-            {
-                "discharge_kwh": sim.battery_discharge.to_numpy(dtype=float)[rows] * step_hours,
-                "export_kwh": export_kw * step_hours,
-                "net_import_kw": (sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float))[rows],
-            }
-        )
+        pd.DataFrame({**sums, "net_import_kw": net_import_kw})
         .groupby(index[rows].date)
-        .agg(
-            discharge_kwh=("discharge_kwh", "sum"),
-            export_kwh=("export_kwh", "sum"),
-            net_import_kw=("net_import_kw", "mean"),
-        )
+        .agg({**dict.fromkeys(sums, "sum"), "net_import_kw": "mean"})
     )
 
 
@@ -886,7 +939,8 @@ class _MeteredHome:
 
     Attributes:
         drawn: Each window's days drawn over the home's simulated days (:func:`_drawn_days_by_window`).
-        window_days: Each window's rows of the home grouped by date (:func:`_home_window_days`).
+        window_days: Each window's rows of the home grouped by date, with the
+            discharge its pricing pays for (:func:`_home_window_days`).
     """
 
     drawn: tuple[tuple[date, ...], ...]
@@ -900,12 +954,13 @@ _DrawnHomes: TypeAlias = list[tuple[tuple[date, ...], pd.DataFrame]]
 def _capacity_window(window: EventWindow, homes: _DrawnHomes) -> _EventDayTotals:
     """*window*'s capacity delivery metered on each of its drawn days, over *homes*.
 
-    A home delivers its in-window discharge over the event's hours on each of its
-    drawn days, 0 on one with no in-window row; the fleet's D(d) sums the homes on
-    the sorted union of their drawn days, a home lacking a day adding 0.
+    A home delivers its paid in-window discharge (:func:`_paid_kw`) over the event's
+    hours on each of its drawn days, 0 on one with no in-window row; the fleet's
+    D(d) sums the homes on the sorted union of their drawn days, a home lacking a
+    day adding 0.
     """
     home_days = [
-        (rows["discharge_kwh"] / window.event_hours).reindex(list(days), fill_value=0.0).to_frame("delivered_kw")
+        (rows["paid_kwh"] / window.event_hours).reindex(list(days), fill_value=0.0).to_frame("delivered_kw")
         for days, rows in homes
     ]
     totals = _fleet_day_totals(home_days, "delivered_kw")
@@ -971,8 +1026,11 @@ def _metered_homes(
     _refuse_event_windows_the_participation_does_not_give(
         fleet_results, cfg, [_enrolled_windows(cfg, days) for days in drawn]
     )
+    paid_kw = partial(_paid_kw, cfg=cfg)
     return tuple(
-        _MeteredHome(days, tuple(_home_window_days(sim, window, period.step_hours) for window in cfg.event_windows))
+        _MeteredHome(
+            days, tuple(_home_window_days(sim, window, period.step_hours, paid_kw) for window in cfg.event_windows)
+        )
         for (sim, _), period, days in zip(battery_homes, periods, drawn, strict=True)
     )
 
@@ -1108,7 +1166,8 @@ class GridServicesAtEvents:
             observed fleet it is the firm spare dispatchable capacity
             :func:`compute_fleet_spare_capacity_kw` gives for the same fleet,
             windows and delivery baseline; for a dispatched fleet, the delivery
-            metered on its drawn event days.
+            metered on its drawn event days, paid delivery when its configuration
+            declares a capacity per battery home.
         per_window_income_gbp: Per-window net income (£), in window order.
             Each entry is the net (post-aggregator-share) availability +
             utilisation income for that window.
@@ -1412,8 +1471,11 @@ def compute_grid_services_at_events(
       each day the window's rows enter;
     * dispatched — the delivery metered on each of the window's drawn days, the
       days :func:`enrolled_event_windows` enrolled the battery homes on.  Under
-      the capacity baseline, ``D(d) = Σ_home Σ_{t∈d∩w} discharge(t)·Δt / h``;
-      under the operational baseline, ``D(d) = max(0, B(d) − N(d))``, where
+      the capacity baseline, ``D(d) = Σ_home Σ_{t∈d∩w} discharge(t)·Δt / h``, or
+      ``paid(t)`` in place of ``discharge(t)`` when *cfg* declares a capacity per
+      battery home, each step capped at it less NGED's clawback
+      (docs/cost-recovery-finance-model.md §8.1); under the operational
+      baseline, ``D(d) = max(0, B(d) − N(d))``, where
       ``N(d) = Σ_home mean_{t∈d∩w}(grid_import − grid_export)`` and ``B(d)`` is
       N's mean over the :data:`OPERATIONAL_BASELINE_DAYS` eligible days with no
       event of any window nearest before *d*, completed with the nearest after.

@@ -55,6 +55,14 @@ _DISPATCHED_AT_EVENTS = dataclasses.replace(
 _FLAT = FlatGridServices(4.0)
 _EVENTS = GridServicesEventsConfig()
 _DISPATCHED = GridServicesEventsConfig(participation="dispatched")
+_DECLARED = GridServicesEventsConfig(
+    delivery_baseline="capacity",
+    participation="dispatched",
+    declared_kw_per_home=1.0,
+    grace_factor=0.05,
+    penalisation_multiplier=3.0,
+)
+"""A fleet dispatched on the capacity baseline, each battery home declaring 1 kW under NGED's 5% grace and multiplier of 3."""
 
 
 def _flat_income(**overrides: object) -> GridServicesIncome:
@@ -294,6 +302,44 @@ class TestGridServicesIncomeSection:
         assert _PHYSICS_BILLS_INCLUDE_THE_EVENTS_IMPORT in report
         assert _SPREADSHEET_BILLS_DO_NOT in report
         assert "is one event window's figure" not in report
+
+    def test_a_declared_breakdown_names_its_declaration_and_renders_its_paid_delivery(self) -> None:
+        report = _report(grid_services=_events_income(pricing=_DECLARED, at_events=_DISPATCHED_AT_EVENTS))
+
+        assert (
+            "Model: **capacity at events, central band, capacity delivery baseline, dispatched participation, "
+            "1 kW declared per battery home under a 5% grace and a penalisation multiplier of 3**"
+        ) in report.splitlines(), report
+        assert table_rows(report, _WINDOW_HEADING) == [
+            ["Metric", "Value"],
+            ["Annual fleet income", "£15"],
+            ["Per-event paid delivery", "1.5 kW"],
+            ["Paid delivery on 50% of event days", "2.0 kW"],
+            ["Paid delivery on 90% of event days", "1.0 kW"],
+            ["Battery export per event", "0.4 kWh"],
+            ["Evening self-use displaced, per event", "not reported"],
+            ["Evening self-use displaced, value per year", "not reported"],
+        ]
+        assert "Per-event metered delivery" not in report
+        assert _PHYSICS_BILLS_INCLUDE_THE_EVENTS_IMPORT in report
+
+    def test_a_declared_breakdown_notes_how_its_paid_delivery_is_clawed_back(self) -> None:
+        report = _report(grid_services=_events_income(pricing=_DECLARED, at_events=_DISPATCHED_AT_EVENTS))
+
+        (clawback_note,) = [line for line in report.splitlines() if "docs/cost-recovery-finance-model.md §8.1" in line]
+        assert all(part in clawback_note for part in ("1 kW", "95%", " 3 ", "its delivery")), clawback_note
+
+    def test_a_declaration_is_reported_with_every_digit_it_holds(self) -> None:
+        pricing = dataclasses.replace(_DECLARED, declared_kw_per_home=1.25, grace_factor=0.025)
+
+        report = _report(grid_services=_events_income(pricing=pricing, at_events=_DISPATCHED_AT_EVENTS))
+
+        assert (
+            "Model: **capacity at events, central band, capacity delivery baseline, dispatched participation, "
+            "1.25 kW declared per battery home under a 2.5% grace and a penalisation multiplier of 3**"
+        ) in report.splitlines(), report
+        (clawback_note,) = [line for line in report.splitlines() if "docs/cost-recovery-finance-model.md §8.1" in line]
+        assert all(part in clawback_note for part in ("1.25 kW", "97.5%")), clawback_note
 
     def test_with_several_event_windows_no_per_window_figure_is_summed(self) -> None:
         income = _events_income(annual_income_gbp=_TWO_WINDOWS.annual_income_gbp, at_events=_TWO_WINDOWS)

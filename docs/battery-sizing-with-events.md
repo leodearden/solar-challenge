@@ -190,6 +190,13 @@ Read off the tables:
   0.911 each way; the 48/5000's 96% is not modelled.
 - **One PV size on every home.** The sweep installs 4 kWp everywhere, not the scenario's
   3 to 6 kWp pool.
+- **NGED's own product and clawback.** The NGED what-if is
+  `scenarios/bristol-phase1-nged-lv.yaml`: the board fleet, `bristol-phase1-flex.yaml`'s
+  5 kWh / 2.5 kW homes rather than this sweep's Victron homes, enrolled in NGED LV
+  Scheduled Utilisation and priced by `finance run` under NGED's clawback
+  ([`docs/cost-recovery-finance-model.md`](cost-recovery-finance-model.md) §8.1).
+  `scripts/measure_battery_sizing.py` does not run it: it re-prices each configuration
+  under observed participation, which a declared capacity refuses.
 
 ## 6. Reproducing
 

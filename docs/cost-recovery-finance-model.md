@@ -1095,6 +1095,58 @@ batteries export nothing
 (`tests/unit/test_metered_event_delivery.py`;
 `tests/integration/test_dispatched_events_income.py`).
 
+**Declared capacity and NGED's clawback (dispatched, capacity baseline).** Three
+`grid_services_model` keys declare the capacity each battery home is settled
+against: `declared_kw_per_home`, C, a finite number above 0; `grace_factor`, g,
+in [0, 1]; and `penalisation_multiplier`, m, a finite number of at least 0. The
+three are set together or not at all, and a declaration is read only when the
+fleet is dispatched on the capacity baseline: a partial set, or a declaration
+under `participation: observed` or `delivery_baseline: operational`, is refused
+with a `ConfigurationError` naming the fields and values, prefixed
+`finance.grid_services_model: ` in a scenario. Each battery home is then paid,
+in each step t of its results:
+
+```
+δ(t)    = discharge(t) / C
+PM(t)   = 1                                 if δ(t) ≥ 1 − g
+          max(0, (1 − g) − m·(1 − g − δ(t)))  otherwise
+paid(t) = min(max(discharge(t), 0), C) · PM(t)
+D(d)    = Σ_home Σ_{t∈d∩w} paid(t) · Δt / h   in place of the capacity D(d) above
+```
+
+This is ENA Open Networks' "Standardised DNO Settlement Methodology" v1.0
+(21 Aug 2024) §4.2, *Detailed Utilisation Formula*, the document NGED's guidance
+for flexibility service providers cites in its §6.2: UP = Σ_j UF·UVP·UC·PM, with
+UC = MAX(MIN((MM − BM)/DC, POD), 0)·|DC| and POD 1, since NGED pays no
+over-delivery. Its worked example delivers 85.76% at g = 5% and m = 3, so
+PM = 0.95 − 3 × 0.0924 = 67.28%, and pays £25/MWh × 1/60 h × 4.288 MW × 0.6728 =
+£1.20 for the minute. The multiplier applies to the shortfall below 1 − g, so PM
+falls from 1 to about 1 − g just below that threshold, not smoothly to just
+under 1. g = 0 and m = 0 is a pure cap. The simulator settles each battery home
+as its own flexible unit, at its results' step, which is NGED's one-minute metering period in every
+scenario. NGED settles an aggregator's flexible unit: the homes' summed delivery
+against their summed declaration. Per-home settlement can differ from that in
+either direction, because the pay share min(δ, 1)·PM(δ) jumps at 1 − g and is
+convex below it. It pays less when one home's over-delivery would cover
+another's shortfall: 2.5 kW and 0.5 kW against 2 × 1 kW are paid 1.0 kW, where
+the unit's 3.0 kW would be paid 2.0. It pays more when one home's shortfall
+would drag the unit below the grace: 1.0 kW and 0 against 2 × 1 kW are paid
+1.0 kW, where the unit's δ = 0.5 is paid 0. The second happens late in a
+window. On the NGED LV scenario's terms (C = 1 kW, g = 0.05, m = 3), with a
+fraction p of the homes still discharging at 2.5 kW and the rest emptied,
+per-home settlement pays p per declared kW, and the unit pays
+2.5p · max(0, 7.5p − 1.9) while 2.5p < 0.95, so per-home settlement pays more
+whenever p < 23/75 ≈ 0.31: p = 0.2 pays 0.2 against 0, and p = 0.3 pays 0.30
+against 0.2625.
+Enrolment discharges each battery at full power from the window's opening with
+no hold-back (docs/prds/event-dispatch-and-battery-sizing.md §6 decision 3), so
+a battery that empties during the window is paid 0 for the rest of it. The
+booked mean, the 50% and 90% figures and the income formula read D(d) as paid
+delivery, unchanged otherwise
+(`tests/unit/test_metered_event_delivery.py::TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline`,
+`tests/unit/test_metered_event_delivery.py::TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback`;
+`tests/integration/test_nged_lv_finance_run.py`).
+
 **Reliability.** Beside the booked mean, the capacity-at-events breakdown reports
 the capacity available on at least 50% and on at least 90% of event days: the
 ⌈q·n⌉-th largest of the n daily totals A(d), or D(d) when dispatched, for
@@ -1143,7 +1195,11 @@ gross of the displaced self-use, and that a home without a tariff values it at
 delivery* and *Delivery on 50%* and *on 90% of event days*, the two displaced
 rows read *not reported*, and the note says instead that the Physics bills
 include the import the events caused and the Spreadsheet bills, split by a fixed
-self-consumption share, do not. The flexibility-value block's
+self-consumption share, do not. When the pricing declares a capacity per battery
+home, the model line adds the declared kW, the grace and the penalisation
+multiplier, the delivery rows read *Per-event paid delivery* and *Paid delivery
+on 50%* and *on 90% of event days*, and a further note says how each step is
+capped at the declaration and clawed back. The flexibility-value block's
 grid-services row (`--flex-band`) is that booked income per battery home and per
 kW of battery discharge, under a headline of the band's time-shift plus it; a
 scenario that prices no grid services shows the band's consulting figure there,
@@ -1174,6 +1230,8 @@ other. Each events band has its own source, per Leo's ruling on task 1708
   Portal `trades_results_summary.csv`, Winter 2026/27, domestic storage median
   £214/MWh. Over 85 weekdays of 4 h that is 214 × 0.34 = £72.76 a kW-season
   gross (about £73), £54.57 net of 25%, against the band's £54.85.
+  `scenarios/bristol-phase1-nged-lv.yaml` prices that product directly, on the
+  board fleet enrolled, at its own rates and under its clawback.
 
 The flat rates keep their own consulting calibration
 (docs/flexibility-buildability.md §1), unchanged.
