@@ -474,21 +474,20 @@ class TestGridServicesRateBands:
         ) == rates
 
     @pytest.mark.parametrize(
-        ("band", "source"),
+        ("band", "source", "other_source"),
         [
-            ("low", "DFS Utilisation Report"),
-            ("central", "DFS Utilisation Report"),
-            ("high", "LV Scheduled Utilisation"),
+            ("low", "DFS Utilisation Report", "LV Scheduled Utilisation"),
+            ("central", "DFS Utilisation Report", "LV Scheduled Utilisation"),
+            ("high", "LV Scheduled Utilisation", "DFS Utilisation Report"),
         ],
     )
-    def test_each_band_names_its_own_rate_source(self, band: str, source: str) -> None:
+    def test_each_band_names_its_own_rate_source(self, band: str, source: str, other_source: str) -> None:
         """Low and central bracket NESO's DFS; high is NGED's LV Scheduled Utilisation; all keep the flat rate's source."""
         provenance = GRID_SERVICES_RATE_BANDS.resolve(band).provenance
 
         assert source in provenance
+        assert other_source not in provenance
         assert "flexibility-value-buildability-model" in provenance
-        if band == "high":
-            assert "DFS Utilisation Report" not in provenance
 
     def test_resolve_takes_a_band_member(self) -> None:
         assert GRID_SERVICES_RATE_BANDS.resolve(GridServicesBand.HIGH) is GRID_SERVICES_RATE_BANDS.high
