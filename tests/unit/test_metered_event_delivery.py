@@ -668,16 +668,28 @@ class TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback:
         assert breakdown.annual_income_gbp == pytest.approx((1.0 + 0.96 + 0.40) / 3 * 3 * 0.214 * 12 * 0.75)
         assert breakdown.annual_income_gbp == cfg.annual_income_gbp(fleet)
 
-    def test_each_battery_home_is_settled_against_its_own_declaration(self) -> None:
+    @pytest.mark.parametrize(
+        ("home_a_kw", "home_b_kw", "paid_kw"),
+        [
+            # Home A is paid its 1.0 kW cap and home B 0.5 × max(0, 0.95 − 3 × 0.45) = 0; as one 2 kW unit,
+            # their 3.0 kW would have been paid 2.0.
+            pytest.param(2.5, 0.5, 1.0, id="a-surplus-does-not-cover-another-homes-shortfall"),
+            # Home A is paid its full 1.0 kW and home B 0; as one 2 kW unit, δ = 0.5 and
+            # PM = max(0, 0.95 − 3 × 0.45) = 0, so the pair would have been paid 0.
+            pytest.param(1.0, 0.0, 1.0, id="a-shortfall-does-not-drag-another-home-below-the-grace"),
+        ],
+    )
+    def test_each_battery_home_is_settled_against_its_own_declaration(
+        self, home_a_kw: float, home_b_kw: float, paid_kw: float
+    ) -> None:
+        """Each battery home is settled on its own declaration, so per-home pay can be less or more than one unit's."""
         drawn = _drawn(_DECLARED)
-        home_a = _metered_home({(_WINDOW, day): 2.5 for day in drawn})
-        home_b = _metered_home({(_WINDOW, day): 0.5 for day in drawn})
+        home_a = _metered_home({(_WINDOW, day): home_a_kw for day in drawn})
+        home_b = _metered_home({(_WINDOW, day): home_b_kw for day in drawn})
 
         breakdown = compute_grid_services_at_events(_enrolled_fleet(_DECLARED, home_a, home_b), _DECLARED)
 
-        # Home A is paid its 1.0 kW cap and home B 0.5 × max(0, 0.95 − 3 × 0.45) = 0; settled as one unit of 2 kW,
-        # their 3.0 kW would have been paid 2.0.
-        assert breakdown.per_window_avail_kw == pytest.approx((1.0,))
+        assert breakdown.per_window_avail_kw == pytest.approx((paid_kw,))
 
 
 _OPERATIONAL = GridServicesEventsConfig(participation=EventParticipation.DISPATCHED)
