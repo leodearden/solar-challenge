@@ -16,14 +16,17 @@ import pytest
 
 from tests._collect_only import Collection, requires_uv
 from tests._coreutils_timeout import timeout_secs
-from tests._orchestrator_config import OrchestratorCommand, lane_job_steps
+from tests._orchestrator_config import OrchestratorCommand, configured_project_root, lane_job_steps, pytest_arguments
 from tests._uv_env import uv_run_options
+from tests.e2e._failure_traces import TRACE_ROOT_OPTION
 
 _E2E_JOB = "e2e"
 
 _BROWSER_INSTALL = ("playwright", "install")
 
 _BROWSER = "chromium-headless-shell"
+
+_TRACING_ON_FAILURE = ("--tracing", "retain-on-failure")
 
 _SKIP_BROWSER_GC = "PLAYWRIGHT_SKIP_BROWSER_GC=1"
 
@@ -112,4 +115,39 @@ def test_the_e2e_suite_steps_timeout_gives_each_test_it_collects_a_loaded_hosts_
         "before pytest reports, and the lane files e2e::unconfirmable, naming no test. Raise the "
         "step's `timeout` in dark-factory-orchestrator.yaml; the running lane reads the raise only once the "
         "orchestrator reloads its config"
+    )
+
+
+def test_the_e2e_suite_step_keeps_a_playwright_trace_of_each_test_that_fails_and_of_none_that_passes(
+    project_root: Path,
+) -> None:
+    suite = lane_job_steps(project_root, _E2E_JOB).suite
+
+    assert _holds_run(pytest_arguments(suite), _TRACING_ON_FAILURE), (
+        f"the suite step of the {suite.label}, {suite.command!r}, does not pass {shlex.join(_TRACING_ON_FAILURE)!r}, "
+        "so each test that fails in the lane leaves no Playwright trace, and where a page load's timeout went cannot "
+        "be measured; docs/orchestrator-config.md §8 says why the job keeps one"
+    )
+
+
+def test_the_e2e_suite_step_keeps_its_traces_under_the_main_checkouts_data_directory(project_root: Path) -> None:
+    suite = lane_job_steps(project_root, _E2E_JOB).suite
+    arguments = pytest_arguments(suite)
+    data_directory = configured_project_root(project_root) / "data"
+
+    assert arguments.count(TRACE_ROOT_OPTION) == 1 and arguments[-1] != TRACE_ROOT_OPTION, (
+        f"the suite step of the {suite.label}, {suite.command!r}, does not pass {TRACE_ROOT_OPTION} once, with a "
+        "directory, so its failed tests' traces land where nothing keeps them"
+    )
+    trace_root = Path(arguments[arguments.index(TRACE_ROOT_OPTION) + 1])
+    lane_records = data_directory / "orchestrator" / "offline-lane"
+    assert (
+        trace_root.is_absolute()
+        and trace_root.is_relative_to(data_directory)
+        and not trace_root.is_relative_to(lane_records)
+    ), (
+        f"the suite step of the {suite.label} keeps its traces under {trace_root}, not under {data_directory} "
+        f"outside {lane_records}. The lane's reset deletes the untracked files of its worktree before every pass, "
+        "while the main checkout's git-ignored data/ outlives every pass record; dark-factory's record store owns "
+        f"{lane_records}, reading each directory in it as a lane job's records"
     )

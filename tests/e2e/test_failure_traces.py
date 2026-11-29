@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Checks with real Playwright that the offline lane's e2e suite step keeps exactly one trace of a failing test and none of a passing one.
+
+The session runs a deliberately failing test and a passing one, laid out as the
+lane's e2e job runs tests/e2e, through the suite step's own pytest arguments, its
+trace root moved under tmp_path. tests/unit/test_e2e_failure_traces.py pins the
+conftest's plumbing in the per-task verify, which installs no e2e extra; this
+test checks that pytest-playwright really writes the trace where the session's
+output says it is.
+"""
+
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from tests._orchestrator_config import lane_job_steps, pytest_arguments
+from tests.e2e._failure_traces import TRACE_ROOT_OPTION
+
+_SUITE = "tests/e2e"
+
+_HEADER = "Playwright traces of failed tests: "
+
+_SESSION_TIMEOUT_SECS = 600
+
+DELIBERATE = """
+import pytest
+
+
+def test_fails_on_purpose(page):
+    page.set_content("<p>deliberately failing</p>")
+    pytest.fail("fails on purpose, to leave a trace")
+
+
+def test_passes(page):
+    page.set_content("<p>passing</p>")
+"""
+
+
+def _suite_step_arguments(project_root: Path, trace_root: Path) -> list[str]:
+    """Return the e2e suite step's pytest arguments, run on the pytester session's e2e/ and keeping its traces under *trace_root*."""
+    suite = lane_job_steps(project_root, "e2e").suite
+    arguments = list(pytest_arguments(suite))
+    assert _SUITE in arguments and TRACE_ROOT_OPTION in arguments, (
+        f"the suite step of the {suite.label}, {suite.command!r}, does not name both {_SUITE} and {TRACE_ROOT_OPTION}"
+    )
+    arguments[arguments.index(_SUITE)] = "e2e"
+    arguments[arguments.index(TRACE_ROOT_OPTION) + 1] = str(trace_root)
+    return arguments
+
+
+def test_through_the_lane_suite_steps_options_a_failing_test_leaves_exactly_one_trace_and_a_passing_one_none(
+    pytester_laid_out_as_the_e2e_suite: pytest.Pytester, sessions_temp_dir: Path, project_root: Path, tmp_path: Path
+) -> None:
+    trace_root = tmp_path / "traces"
+    pytester_laid_out_as_the_e2e_suite.makepyfile(**{"e2e/test_deliberate": DELIBERATE})
+
+    result = pytester_laid_out_as_the_e2e_suite.runpytest_subprocess(
+        *_suite_step_arguments(project_root, trace_root), timeout=_SESSION_TIMEOUT_SECS
+    )
+
+    result.assert_outcomes(failed=1, passed=1)
+    [trace] = [path for path in trace_root.rglob("*") if path.is_file()]
+    assert trace.name == "trace.zip" and zipfile.is_zipfile(trace), f"{trace} is not the trace.zip of one test"
+    result.stdout.fnmatch_lines(
+        ["*_ test_fails_on_purpose?chromium? _*", "*- Playwright trace -*", f"*{trace.parent}*"]
+    )
+    assert [line.removeprefix(_HEADER) for line in result.outlines if line.startswith(_HEADER)] == [
+        str(trace.parent.parent)
+    ]
