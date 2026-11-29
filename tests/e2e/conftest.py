@@ -33,6 +33,10 @@ A test that fails after Chromium failed one of its requests with
 net::ERR_NETWORK_CHANGED runs once more; docs/e2e-network-change-reruns.md
 says why.
 
+With TRACE_ROOT_OPTION, each session keeps its failed tests' Playwright traces in
+a directory of its own under that root, named in its header and in each failed
+test's report.
+
 It resolves `-n auto` to no workers in any session that names tests/e2e or a
 path under it, whatever else that session collects. So the suite runs serially
 unless its command passes an explicit `-n N`.
@@ -46,11 +50,13 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import threading
 import uuid
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -76,6 +82,7 @@ from tests._server_drawn_badges import dashboard_macros_of
 from tests._synthetic_weather import synthetic_tmy
 from tests._web_app import build_test_app, database_of, run_storage_of
 from tests._web_runs import store_fleet_run, store_home_run
+from tests.e2e._failure_traces import TRACE_ROOT_OPTION, session_trace_directory, trace_section
 from tests.e2e._run_history_requests import hold_requests, is_runs_list_request
 
 if TYPE_CHECKING:
@@ -537,6 +544,69 @@ def page_errors(page) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Traces of failed tests
+# ---------------------------------------------------------------------------
+
+_SESSION_TRACE_DIRECTORY = pytest.StashKey[Path]()
+_TEST_TRACE_DIRECTORY = pytest.StashKey[Path]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register TRACE_ROOT_OPTION, the directory under which each session keeps its failed tests' Playwright traces."""
+    parser.addoption(
+        TRACE_ROOT_OPTION,
+        type=Path,
+        default=None,
+        help="keep the Playwright trace of each failed test under this directory, in a directory of the session's own; "
+        "needs pytest-playwright's --tracing retain-on-failure or on",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Stash the session's own trace directory under TRACE_ROOT_OPTION, refusing a root while pytest-playwright's tracing is off, which would keep nothing.
+
+    The option's default guards a load of this conftest that registered no options.
+    """
+    root: Path | None = config.getoption(TRACE_ROOT_OPTION, default=None)
+    if root is None:
+        return
+    if config.getoption("tracing", default="off") == "off":
+        raise pytest.UsageError(
+            f"{TRACE_ROOT_OPTION} {root} keeps the traces pytest-playwright records, but --tracing is off or "
+            "pytest-playwright is not installed; pass --tracing retain-on-failure"
+        )
+    config.stash[_SESSION_TRACE_DIRECTORY] = session_trace_directory(root.absolute(), datetime.now(UTC), os.getpid())
+
+
+def pytest_report_header(config: pytest.Config) -> str | None:
+    """Name the session's trace directory, if it has one, at the top of its output."""
+    session_directory = config.stash.get(_SESSION_TRACE_DIRECTORY, None)
+    return None if session_directory is None else f"Playwright traces of failed tests: {session_directory}"
+
+
+@pytest.fixture
+def output_path(output_path: str, request: pytest.FixtureRequest) -> str:
+    """Move pytest-playwright's per-test output_path, where it keeps a test's trace, into the session's trace directory, if it has one.
+
+    It keeps pytest-playwright's own name for the test's directory.
+    """
+    session_directory = request.config.stash.get(_SESSION_TRACE_DIRECTORY, None)
+    if session_directory is None:
+        return output_path
+    test_directory = session_directory / Path(output_path).name
+    request.node.stash[_TEST_TRACE_DIRECTORY] = test_directory
+    return str(test_directory)
+
+
+def _trace_sections(item: pytest.Item, report: pytest.TestReport) -> list[tuple[str, str]]:
+    """The section naming the test's trace directory, for a failed setup or call, after which pytest-playwright keeps a trace."""
+    test_directory = item.stash.get(_TEST_TRACE_DIRECTORY, None)
+    if report.failed and report.when in ("setup", "call") and test_directory is not None:
+        return [trace_section(test_directory)]
+    return []
+
+
+# ---------------------------------------------------------------------------
 # Requests lost to host network changes
 # ---------------------------------------------------------------------------
 
@@ -584,18 +654,24 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             )
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Add to the report of a failure a section that lists the requests this attempt lost to network changes, if any."""
-    report = yield
+def _network_change_sections(item: pytest.Item, report: pytest.TestReport) -> list[tuple[str, str]]:
+    """The section listing the requests this attempt lost to network changes, for a failure after it lost any."""
     lost = item.stash.get(_REQUESTS_LOST_TO_NETWORK_CHANGES, [])
     if report.failed and lost:
-        report.sections.append(
+        return [
             (
                 f"requests Chromium failed with {_NETWORK_CHANGED}",
                 "\n".join([*lost, "docs/e2e-network-change-reruns.md says how a host network change fails a request"]),
             )
-        )
+        ]
+    return []
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Add to a failure's report the section naming its trace directory and the one listing the requests it lost to network changes, each if it applies."""
+    report = yield
+    report.sections.extend([*_trace_sections(item, report), *_network_change_sections(item, report)])
     return report
 
 
