@@ -746,6 +746,11 @@ _EVERY_WINTER_WEEKDAY_MORNING = EventWindow(
     months=(1, 2), weekdays=(0, 1, 2, 3, 4), hours=(8,), events_per_year=44, event_hours=1.0
 )
 """January and February weekdays at 08:00, 44 events a year: over the first quarter of 2024 it draws all 44 of them."""
+_ONE_MARCH_WEEKEND_EVENT = EventWindow(months=(3,), weekdays=(5, 6), hours=(10,), events_per_year=1, event_hours=1.0)
+_EVERY_WINTER_WEEKEND_MORNING = EventWindow(
+    months=(1, 2), weekdays=(5, 6), hours=(8,), events_per_year=16, event_hours=1.0
+)
+"""January and February weekend days at 08:00, 16 events a year: over the first quarter of 2024 it draws all 16 of them."""
 
 
 class TestOperationalMetering:
@@ -753,7 +758,10 @@ class TestOperationalMetering:
 
     For a working drawn day those are the ten most recent working days with no event of any window in the
     sixty before it, all of them when there are five to nine, and none when there are fewer, B(d) then being
-    N(d).  When the sixty days reach before the run, the days before are completed with the nearest after.
+    N(d).  For a non-working drawn day they are the middle two, by the fleet's whole-day net import, of the
+    four most recent non-working days with no event in the sixty before it, clock-change Sundays aside, and
+    none when there are fewer than four.  When the sixty days reach before the run, the days before are
+    completed with the nearest after.
     """
 
     def test_a_drawn_day_delivers_its_fall_in_net_import_below_the_non_event_days(self) -> None:
@@ -917,6 +925,74 @@ class TestOperationalMetering:
 
         # 0.8 kW below the quiet days' 0.8 kW on 22 and 29 January, and 0 on the 31st, not dropped: 1.6 / 3.
         assert breakdown.per_window_avail_kw == pytest.approx((1.6 / 3,))
+
+    def test_a_non_working_day_is_baselined_on_the_middle_two_by_whole_day_import_of_the_four_before_it(self) -> None:
+        """3 March imports least in the window's hour but most over its whole day, so it ranks last, not first."""
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(_ONE_MARCH_WEEKEND_EVENT,), event_day_seed=16)
+        (drawn,) = drawn_event_days(_ONE_MARCH_WEEKEND_EVENT, every_date(*_FIRST_QUARTER), 16, position=0)
+        assert drawn == date(2024, 3, 17)
+        four_before = {date(2024, 3, 3): 1.0, date(2024, 3, 9): 2.0, date(2024, 3, 10): 3.0, date(2024, 3, 16): 4.0}
+        home = _importing_home(_any_day_at(10), {**four_before, drawn: 0.0}, {drawn: 0.5}, _FIRST_QUARTER)
+        night_row = pd.Timestamp(datetime(2024, 3, 3, 3), tz=home.grid_import.index.tz)
+        home = dataclasses.replace(
+            home, grid_import=home.grid_import.where(home.grid_import.index != night_row, 100_000.0)
+        )
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * ((3.0 + 4.0) / 2 + 0.5))
+
+    def test_a_clock_change_sunday_is_no_baseline_day_and_easter_s_bank_holidays_are_non_working_days(self) -> None:
+        """Sunday 31 March 2024 is passed over for Good Friday, 29 March.
+
+        It exports, so were it a baseline day it would rank lowest by whole-day import and move the 1.0 kW
+        day into the middle two.
+        """
+        window = dataclasses.replace(_ONE_MARCH_WEEKEND_EVENT, months=(4,))
+        period = (date(2024, 1, 1), date(2024, 4, 30))
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(window,), event_day_seed=11)
+        (drawn,) = drawn_event_days(window, every_date(*period), 11, position=0)
+        assert drawn == date(2024, 4, 7)
+        clock_change = date(2024, 3, 31)
+        four_before = {date(2024, 4, 6): 1.0, date(2024, 4, 1): 2.0, date(2024, 3, 30): 3.0, date(2024, 3, 29): 4.0}
+        home = _importing_home(
+            _any_day_at(10),
+            {**four_before, clock_change: 0.0, drawn: 0.0},
+            {clock_change: 1000.0, drawn: 0.5},
+            period,
+        )
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * ((2.0 + 3.0) / 2 + 0.5))
+
+    @pytest.mark.parametrize(
+        ("seed", "drawn", "delivered_kw"),
+        [
+            pytest.param(21, date(2024, 3, 10), 0.0, id="3-non-working-days-deliver-0"),
+            pytest.param(1, date(2024, 3, 16), 2 * ((2.0 + 3.0) / 2 + 0.5), id="4-non-working-days-are-ranked"),
+        ],
+    )
+    def test_a_run_with_the_history_ranks_four_non_working_days_and_fewer_deliver_0(
+        self, seed: int, drawn: date, delivered_kw: float
+    ) -> None:
+        """The other window's events take every January and February weekend day, so only March's are left."""
+        cfg = dataclasses.replace(
+            _OPERATIONAL,
+            event_windows=(_ONE_MARCH_WEEKEND_EVENT, _EVERY_WINTER_WEEKEND_MORNING),
+            event_day_seed=seed,
+        )
+        dates = every_date(*_FIRST_QUARTER)
+        assert drawn_event_days(_ONE_MARCH_WEEKEND_EVENT, dates, seed, position=0) == (drawn,)
+        assert drawn_event_days(_EVERY_WINTER_WEEKEND_MORNING, dates, seed, position=1) == tuple(
+            _eligible(_EVERY_WINTER_WEEKEND_MORNING, _FIRST_QUARTER)
+        )
+        march_weekend = {date(2024, 3, 2): 1.0, date(2024, 3, 3): 2.0, date(2024, 3, 9): 3.0, date(2024, 3, 10): 4.0}
+        home = _importing_home(_any_day_at(10), {**march_weekend, drawn: 0.0}, {drawn: 0.5}, _FIRST_QUARTER)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(delivered_kw)
 
     def test_the_baseline_reads_the_ten_days_the_prd_sets(self) -> None:
         assert OPERATIONAL_BASELINE_DAYS == 10
