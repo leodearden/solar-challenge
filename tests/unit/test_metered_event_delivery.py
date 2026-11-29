@@ -8,8 +8,9 @@ holds (TestBatteryExportPerEvent).  Pricing refuses a fleet whose battery homes 
 than its participation gives them (TestPricingRefusesAMismatchedEnrolment, PRD
 docs/prds/event-dispatch-and-battery-sizing.md §9 B10).  A dispatched fleet is priced from the delivery
 metered on its drawn event days: under the capacity baseline, its battery homes' whole in-window discharge
-(TestCapacityMetering, §9 B8); under the operational baseline, the fall in their net import below its mean
-over the nearest eligible days with no event (TestOperationalMetering, §9 B9).  A capacity declared per
+(TestCapacityMetering, §9 B8); under the operational baseline, the fall in their net import over the window's
+hours below its baseline, its mean on the days NESO's DFS baseline (P376 BL01) chooses before the drawn day
+(TestOperationalMetering, §9 B9).  A capacity declared per
 battery home is read only for a fleet dispatched on the capacity baseline
 (TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline), and each home is then paid each step's
 discharge capped at it, less NGED's clawback (TestADeclaredCapacityPaysEachStepsCappedDeliveryLessTheClawback).
@@ -730,8 +731,30 @@ def _eligible(window: EventWindow, period: tuple[date, date]) -> list[date]:
     return [day for day in every_date(*period) if day.month in window.months and day.weekday() in window.weekdays]
 
 
+def _any_day_at(hour: int) -> EventWindow:
+    """An event window admitting every month and weekday at *hour*: passed to _importing_home, it sets the import at *hour* on any day."""
+    return EventWindow(months=tuple(range(1, 13)), weekdays=tuple(range(7)), hours=(hour,), events_per_year=1, event_hours=1.0)
+
+
+def _one_event_a_year(months: tuple[int, ...], hour: int) -> EventWindow:
+    """An event window of one 1-hour event a year at *hour* on the weekdays of *months*."""
+    return EventWindow(months=months, weekdays=(0, 1, 2, 3, 4), hours=(hour,), events_per_year=1, event_hours=1.0)
+
+
+_FIRST_QUARTER = (date(2024, 1, 1), date(2024, 3, 31))
+_EVERY_WINTER_WEEKDAY_MORNING = EventWindow(
+    months=(1, 2), weekdays=(0, 1, 2, 3, 4), hours=(8,), events_per_year=44, event_hours=1.0
+)
+"""January and February weekdays at 08:00, 44 events a year: over the first quarter of 2024 it draws all 44 of them."""
+
+
 class TestOperationalMetering:
-    """§9 B9: under the operational baseline a drawn day delivers D(d) = max(0, B(d) − N(d)), N the battery homes' summed mean in-window net import and B its mean over the ten nearest eligible days with no event."""
+    """§9 B9: under the operational baseline a drawn day delivers D(d) = max(0, B(d) − N(d)), N the battery homes' summed mean net import over the window's hours and B its mean on the days NESO's DFS baseline (P376 BL01) chooses.
+
+    For a working drawn day those are the ten most recent working days with no event of any window in the
+    sixty before it, all of them when there are five to nine, and none when there are fewer, B(d) then being
+    N(d).  When the sixty days reach before the run, the days before are completed with the nearest after.
+    """
 
     def test_a_drawn_day_delivers_its_fall_in_net_import_below_the_non_event_days(self) -> None:
         drawn = _drawn(_OPERATIONAL)
@@ -747,7 +770,7 @@ class TestOperationalMetering:
         assert breakdown.annual_income_gbp == pytest.approx(2 * (0.8 + 1.2) * _CENTRAL_GBP_PER_KW)
         assert breakdown.annual_income_gbp == _OPERATIONAL.annual_income_gbp(_enrolled_fleet(_OPERATIONAL, home, home))
 
-    def test_the_baseline_is_the_ten_nearest_eligible_days_before_the_drawn_day(self) -> None:
+    def test_the_baseline_is_the_ten_most_recent_working_days_before_the_drawn_day(self) -> None:
         cfg = dataclasses.replace(_OPERATIONAL, event_windows=(_ONE_EVENT_A_WINTER,), event_day_seed=2)
         eligible = _eligible(_ONE_EVENT_A_WINTER, _SIX_WINTER_WEEKS)
         (drawn,) = drawn_event_days(_ONE_EVENT_A_WINTER, every_date(*_SIX_WINTER_WEEKS), 2, position=0)
@@ -764,15 +787,96 @@ class TestOperationalMetering:
         cfg = dataclasses.replace(_OPERATIONAL, event_windows=(_ONE_EVENT_A_WINTER,), event_day_seed=11)
         eligible = _eligible(_ONE_EVENT_A_WINTER, _SIX_WINTER_WEEKS)
         (drawn,) = drawn_event_days(_ONE_EVENT_A_WINTER, every_date(*_SIX_WINTER_WEEKS), 11, position=0)
-        before = [day for day in eligible if day < drawn]
+        new_year = date(2024, 1, 1)
+        working_before = [day for day in eligible if day < drawn and day != new_year]
         after = [day for day in eligible if day > drawn]
-        assert drawn == date(2024, 1, 5) and len(before) == 4
-        imports = {**dict.fromkeys(eligible, 50.0), **dict.fromkeys([*before, *after[:6]], 1.0), drawn: 0.0}
+        assert drawn == date(2024, 1, 5) and working_before == [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)]
+        imports = {
+            **dict.fromkeys(eligible, 50.0),
+            **dict.fromkeys([*working_before, *after[:7]], 1.0),
+            new_year: 50.0,
+            drawn: 0.0,
+        }
         home = _importing_home(_ONE_EVENT_A_WINTER, imports, {drawn: 0.5}, _SIX_WINTER_WEEKS)
 
         breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
 
         assert breakdown.per_window_avail_kw == pytest.approx((2 * (1.0 + 0.5),))
+
+    def test_a_november_event_day_is_baselined_on_the_october_and_november_working_days_before_it(self) -> None:
+        """Not on the February days of its window, which the ten nearest eligible days would reach."""
+        window = _one_event_a_year((2, 11), hour=17)
+        period = (date(2024, 2, 1), date(2024, 11, 30))
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(window,), event_day_seed=31)
+        (drawn,) = drawn_event_days(window, every_date(*period), 31, position=0)
+        assert drawn == date(2024, 11, 5)
+        ten_working_days = [
+            *(date(2024, 10, day) for day in (22, 23, 24, 25, 28, 29, 30, 31)),
+            date(2024, 11, 1),
+            date(2024, 11, 4),
+        ]
+        home = _importing_home(_any_day_at(17), {**dict.fromkeys(ten_working_days, 1.0), drawn: 0.0}, {drawn: 0.5}, period)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * (1.0 + 0.5))
+
+    def test_a_bank_holiday_is_no_baseline_day(self) -> None:
+        """Monday 26 August 2024, the summer bank holiday, is passed over for Tuesday 20 August."""
+        window = _one_event_a_year((9,), hour=17)
+        period = (date(2024, 6, 1), date(2024, 9, 30))
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(window,), event_day_seed=11)
+        (drawn,) = drawn_event_days(window, every_date(*period), 11, position=0)
+        assert drawn == date(2024, 9, 4)
+        ten_working_days = [
+            date(2024, 9, 3),
+            date(2024, 9, 2),
+            *(date(2024, 8, day) for day in (30, 29, 28, 27, 23, 22, 21, 20)),
+        ]
+        home = _importing_home(_any_day_at(17), {**dict.fromkeys(ten_working_days, 1.0), drawn: 0.0}, {drawn: 0.5}, period)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * (1.0 + 0.5))
+
+    @pytest.mark.parametrize(
+        ("seed", "drawn", "like_days_kw", "delivered_kw"),
+        [
+            pytest.param(
+                11,
+                date(2024, 3, 5),
+                {date(2024, 3, 1): 1.0, date(2024, 3, 4): 1.1},
+                0.0,
+                id="fewer-than-5-deliver-0",
+            ),
+            pytest.param(
+                9,
+                date(2024, 3, 13),
+                {date(2024, 3, day): 1.0 + rank / 10 for rank, day in enumerate((1, 4, 5, 6, 7, 8, 11, 12))},
+                2 * (1.35 + 0.5),
+                id="5-to-9-are-all-averaged",
+            ),
+        ],
+    )
+    def test_a_run_with_the_history_averages_five_to_nine_working_days_and_fewer_deliver_0(
+        self, seed: int, drawn: date, like_days_kw: Mapping[date, float], delivered_kw: float
+    ) -> None:
+        """The other window's events take every January and February weekday, so only March's working days are left."""
+        window = _one_event_a_year((3,), hour=17)
+        cfg = dataclasses.replace(
+            _OPERATIONAL, event_windows=(window, _EVERY_WINTER_WEEKDAY_MORNING), event_day_seed=seed
+        )
+        dates = every_date(*_FIRST_QUARTER)
+        assert drawn_event_days(window, dates, seed, position=0) == (drawn,)
+        assert drawn_event_days(_EVERY_WINTER_WEEKDAY_MORNING, dates, seed, position=1) == tuple(
+            _eligible(_EVERY_WINTER_WEEKDAY_MORNING, _FIRST_QUARTER)
+        )
+        imports = {**dict.fromkeys(_eligible(window, _FIRST_QUARTER), 1.0), **like_days_kw, drawn: 0.0}
+        home = _importing_home(_any_day_at(17), imports, {drawn: 0.5}, _FIRST_QUARTER)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(delivered_kw)
 
     def test_another_window_s_drawn_day_is_never_a_baseline_day(self) -> None:
         mornings = dataclasses.replace(_ONE_EVENT_A_WINTER, hours=(8,))
@@ -826,5 +930,29 @@ class TestOperationalMetering:
         with pytest.raises(ConfigurationError) as refused:
             price(_enrolled_fleet(cfg, _january(), _january()), cfg)
 
-        assert "months=(1,)" in str(refused.value)
-        assert "operational" in str(refused.value)
+        message = str(refused.value)
+        assert "months=(1,)" in message
+        assert "operational" in message
+        assert "2024-01-01" in message
+        assert "non-working day" in message
+
+    @pytest.mark.parametrize("price", _PRICINGS)
+    def test_a_period_whose_every_working_day_is_drawn_has_no_baseline_for_a_working_day_and_is_refused(
+        self, price: Pricing
+    ) -> None:
+        """Its weekends are left to baseline the New Year bank holiday on, but no working day is left for 2 January."""
+        every_weekday = EventWindow(
+            months=(1,), weekdays=(0, 1, 2, 3, 4), hours=(17,), events_per_year=23, event_hours=1.0
+        )
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(every_weekday,))
+        assert _drawn(cfg) == tuple(_eligible(every_weekday, _JANUARY))
+
+        with pytest.raises(ConfigurationError) as refused:
+            price(_enrolled_fleet(cfg, _january(), _january()), cfg)
+
+        message = str(refused.value)
+        assert "months=(1,)" in message
+        assert "operational" in message
+        assert "2024-01-02" in message
+        assert "working day" in message
+        assert "non-working" not in message
