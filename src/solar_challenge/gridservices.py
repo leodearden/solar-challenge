@@ -225,31 +225,48 @@ class GridServicesRateBands:
                 return self.high
 
 
-# The two columns are independent calibrations of the same bands (docs/cost-recovery-finance-model.md §8.1).
-_RATE_PROVENANCE = (
-    "per-event rates: PRD docs/prds/enhanced-grid-services-capacity-at-events.md open-Q2 "
-    "(calibrated defaults; tuning task to follow); "
+_NESO_DFS_BIDS = (
+    "per-event rates bracket what NESO's Demand Flexibility Service accepted live bids paid "
+    'in the default window (NESO data portal "DFS Utilisation Report", 2024/25 and 2025/26): '
+    "1 kW accepted in every half-hour of Nov-Feb weekdays 16:00-19:00 grossed £19.8 and £7.4, "
+    "about £15 and £5.5 net of a 25% aggregator share, "
+    "DFS being pay-as-bid and utilisation-only (DFS Service Terms v4.0, Schedule 1)"
+)
+_NGED_LV_SCHEDULED_UTILISATION = (
+    "per-event rates are NGED's LV Scheduled Utilisation award for domestic storage "
+    "(NGED Connected Data Portal trades_results_summary.csv, Winter 2026/27, "
+    "domestic storage median £214/MWh)"
+)
+_FLAT_RATE_SOURCE = (
     "flat rates: consulting 2026-06-16-flexibility-value-buildability-model.md §1.1 "
     "+ docs/prds/flexibility-value-finance-integration.md §6"
 )
+_RATE_RULING = "Leo's ruling on task 1708, 2026-11-29"
 
+
+def _band_provenance(per_event_source: str) -> str:
+    """Join a band's per-event source with the flat rates' source and the ruling that set the per-event rates."""
+    return f"{per_event_source}; {_FLAT_RATE_SOURCE}; {_RATE_RULING}"
+
+
+# The two columns are independent calibrations of the same bands (docs/cost-recovery-finance-model.md §8.1).
 GRID_SERVICES_RATE_BANDS: GridServicesRateBands = GridServicesRateBands(
     low=GridServicesRateBand(
         availability_gbp_per_kw_per_event=0.50,
         utilisation_gbp_per_mwh=30.0,
-        provenance=_RATE_PROVENANCE,
+        provenance=_band_provenance(_NESO_DFS_BIDS),
         flat_gbp_per_kw_per_year=1.5,
     ),
     central=GridServicesRateBand(
         availability_gbp_per_kw_per_event=1.00,
         utilisation_gbp_per_mwh=60.0,
-        provenance=_RATE_PROVENANCE,
+        provenance=_band_provenance(_NESO_DFS_BIDS),
         flat_gbp_per_kw_per_year=12.0,
     ),
     high=GridServicesRateBand(
-        availability_gbp_per_kw_per_event=2.00,
-        utilisation_gbp_per_mwh=120.0,
-        provenance=_RATE_PROVENANCE,
+        availability_gbp_per_kw_per_event=5.50,
+        utilisation_gbp_per_mwh=330.0,
+        provenance=_band_provenance(_NGED_LV_SCHEDULED_UTILISATION),
         flat_gbp_per_kw_per_year=48.0,
     ),
 )
