@@ -1,6 +1,6 @@
 # Battery Sizing with Grid-Services Events: the Victron Sweep, Enrolled and Not
 
-**Task:** #1707
+**Task:** #1707; re-priced by #1810
 **Code:** [`scripts/measure_battery_sizing.py`](../scripts/measure_battery_sizing.py) (`measure`, `first_homes`, `print_report`); [`src/solar_challenge/optimize.py`](../src/solar_challenge/optimize.py) (`enumerate_configs`, `run_sweep`, `rank`, `ReferenceComparison`)
 **Tests:** [`tests/integration/test_battery_sizing_end_to_end.py`](../tests/integration/test_battery_sizing_end_to_end.py)
 **Measurement:** [`scripts/measure_battery_sizing.py`](../scripts/measure_battery_sizing.py) (§2, §4), smoke-tested offline by [`tests/unit/test_measurement_scripts.py`](../tests/unit/test_measurement_scripts.py)
@@ -17,16 +17,18 @@ central and high bands. §4 holds what the sweep returned.
 
 ## 2. How It Was Measured
 
-From the worktree root of task 1707's branch (`task/1707`), on 2026-11-27, timed by
+From the worktree root of task 1810's branch (`task/1810`), on 2026-11-29, timed by
 `/usr/bin/time -v`:
 
     uv run --locked --extra dev python scripts/measure_battery_sizing.py --homes 20 --workers 10
 
-The script printed the commit it ran on, `2d2ad9bcfea320469133b4ba98a9a5674912a9ea`, with
-no uncommitted change. That is `task/1707`'s commit "feat: measure_battery_sizing's main
-prints each band's ranked table after the commit, homes, period, weather, install and events
-it was measured on (event dispatch ζ, step-6)"; a rebase onto main rewrites the SHA, so the
-subject names it. The commit that adds this document changes no code.
+The script printed the commit it ran on, `5ddeccac213593fb064fc35b14e648bff1a19d6c`, with
+no uncommitted change. That is `task/1810`'s commit "docs(1810): the model doc prices the
+high events band at £54.846 a kW-year and names each band's source; release notes for both
+kinds of reader (step-3)"; a rebase onto main rewrites the SHA, so the subject names it. The
+commit that records this run here changes no code. Task 1707 first ran the sweep, on
+2026-11-27; this run re-prices it at the high band task 1810 set, and its low and central
+tables are task 1707's, figure for figure.
 
 - **Population.** The first 20 of `scenarios/bristol-phase1-victron.yaml`'s 100 homes.
   `first_homes` scales the grant, `finance.grant_gbp`, to 20/100 of the scenario's £250,000.
@@ -42,10 +44,11 @@ subject names it. The commit that adds this document changes no code.
   `--cache-dir`. The run needs no network: the script refuses a cache that holds no TMY at
   the scenario's location, so it never fetches one, nor puts one into the committed cache.
 - **Workers and cost.** A process pool of 10 workers on a shared 32-core host, whose load
-  average stood at about 170 to 190 when the run began. It took 1 h 33 min of wall clock,
-  52 fleet simulations of 20 homes over the year, each 1 to 2.5 minutes. The largest
-  process, the script's own, peaked at 10.6 GB resident (`/usr/bin/time`'s maximum
-  resident set size, 10,582,108 kB): it holds one projection's simulated fleets at a time.
+  average stood at about 220 when the run began and between about 110 and 320 while it ran.
+  It took 1 h 49 min of wall clock, 60 fleet simulations of 20 homes over the year, each 1
+  to 3 minutes (task 1707's run made 52). The largest process, the script's own, peaked at
+  10.7 GB resident (`/usr/bin/time`'s maximum resident set size, 10,717,956 kB): it holds
+  one projection's simulated fleets at a time.
 - **Install.** Every home has 4 kWp of PV on a 3.68 kW PV inverter (`PV_KWP`,
   `INVERTER_KW`). 4 kWp is the board pool's most common size and 3.68 kW is G98's
   single-phase limit. `optimize.enumerate_configs` installs them, as
@@ -63,10 +66,10 @@ The report opened with what it was measured on:
 
 ```
 solar_challenge 0.6.0
-Commit: 2d2ad9bcfea320469133b4ba98a9a5674912a9ea
-Scenario: /home/leo/src/solar-challenge/.worktrees/1707/scenarios/bristol-phase1-victron.yaml (Bristol Phase 1 Victron), its first 20 of 100 homes, the grant scaled to 20/100 of the scenario's: £50,000
+Commit: 5ddeccac213593fb064fc35b14e648bff1a19d6c
+Scenario: /home/leo/src/solar-challenge/.worktrees/1810/scenarios/bristol-phase1-victron.yaml (Bristol Phase 1 Victron), its first 20 of 100 homes, the grant scaled to 20/100 of the scenario's: £50,000
 Period: 2024-01-01 to 2024-12-31 (366 days)
-Weather: PVGIS TMY at Bristol, UK (51.45, -2.58) from https://re.jrc.ec.europa.eu/api/v5_3/, scaled to its 2005-2020 mean annual GHI, read from the cache in /home/leo/src/solar-challenge/.worktrees/1707/tests/fixtures/weather_cache
+Weather: PVGIS TMY at Bristol, UK (51.45, -2.58) from https://re.jrc.ec.europa.eu/api/v5_3/, scaled to its 2005-2020 mean annual GHI, read from the cache in /home/leo/src/solar-challenge/.worktrees/1810/tests/fixtures/weather_cache
 Install: every home 4 kWp of PV on a 3.68 kW inverter, with a battery of 5.12 kWh at 2.4 kW; 10.24 kWh at 2.4 kW; 10.24 kWh at 3.68 kW; 15.36 kWh at 3.68 kW
 Event window: months [11, 12, 1, 2], weekdays [0, 1, 2, 3, 4], hours [16, 17, 18], 12 events a year of 3 h
 Events: delivery baseline operational, site export limit 3.68 kW while a battery exports, event-day seed 0, aggregator share 0.25, utilisation factor 0.6
@@ -142,14 +145,14 @@ The tables below are the script's standard output, pasted as printed.
 
 | Participation | Rank | Battery kWh | Battery kW | Capex/home £ | Extra capex/home £ | Solved own-use rate p/kWh | Outlay at solved rate £/yr | Outlay change £/yr | Events income £/home/yr | Pays for itself |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| dispatched | 1 | 10.24 | 3.68 | £7,564 | +£1,280 | 9.35 | £639.74 | -£42.10 | £19.67 | yes |
-| dispatched | 2 | 10.24 | 2.4 | £7,564 | +£1,280 | 9.34 | £643.18 | -£38.66 | £19.33 | yes |
-| dispatched | 3 | 15.36 | 3.68 | £8,844 | +£2,560 | 10.08 | £646.57 | -£35.26 | £43.92 | yes |
-| dispatched | 4 | 5.12 | 2.4 | £6,284 | +£0 | 8.13 | £681.83 | +£0.00 | £3.97 | yes |
-| observed | 1 | 10.24 | 2.4 | £7,564 | +£1,280 | 9.07 | £623.24 | -£55.06 | £22.54 | yes |
-| observed | 2 | 15.36 | 3.68 | £8,844 | +£2,560 | 9.51 | £625.68 | -£52.63 | £48.52 | yes |
-| observed | 3 | 10.24 | 3.68 | £7,564 | +£1,280 | 9.05 | £628.84 | -£49.46 | £25.49 | yes |
-| observed | 4 | 5.12 | 2.4 | £6,284 | +£0 | 8.17 | £678.30 | +£0.00 | £4.74 | yes |
+| dispatched | 1 | 15.36 | 3.68 | £8,844 | +£2,560 | 7.66 | £606.47 | -£71.19 | £120.78 | yes |
+| dispatched | 2 | 10.24 | 2.4 | £7,564 | +£1,280 | 8.47 | £622.25 | -£55.41 | £53.15 | yes |
+| dispatched | 3 | 10.24 | 3.68 | £7,564 | +£1,280 | 8.48 | £624.90 | -£52.76 | £54.10 | yes |
+| dispatched | 4 | 5.12 | 2.4 | £6,284 | +£0 | 7.90 | £677.66 | +£0.00 | £10.91 | yes |
+| observed | 1 | 15.36 | 3.68 | £8,844 | +£2,560 | 6.56 | £573.80 | -£102.00 | £133.43 | yes |
+| observed | 2 | 10.24 | 3.68 | £7,564 | +£1,280 | 7.86 | £601.78 | -£74.02 | £70.09 | yes |
+| observed | 3 | 10.24 | 2.4 | £7,564 | +£1,280 | 7.92 | £602.87 | -£72.93 | £61.98 | yes |
+| observed | 4 | 5.12 | 2.4 | £6,284 | +£0 | 8.03 | £675.80 | +£0.00 | £13.04 | yes |
 
 Read off the tables:
 
@@ -160,11 +163,19 @@ Read off the tables:
   configuration and band, and the dispatched outlay is above the observed outlay.
 - The two 10.24 kWh configurations have the same capex, since the battery inverter is
   unpriced (§5). Their outlays differ by at most £6.29 a year in any band and participation.
+- At the high band the 15.36 kWh / 3.68 kW configuration ranks first in both
+  participations, where task 1707's rates ranked it third dispatched and second observed.
+  Its events income, £120.78 a home a year dispatched and £133.43 observed, is 2.75 times
+  task 1707's £43.92 and £48.52, as both high-band rates are (5.50 / 2.00, 330 / 120), and
+  its outlay at the solved rate is £71.19 and £102.00 a year below the reference's. In the
+  low and central bands it still ranks third.
 
 ## 5. What the Run Leaves Out
 
-- **The bands are uncalibrated.** Calibrating the events rates is a separate gate,
-  task 1708.
+- **The bands' sources.** Low and central bracket NESO DFS, high is NGED LV Scheduled
+  Utilisation, per Leo's ruling on task 1708 (2026-11-29);
+  [`docs/cost-recovery-finance-model.md`](cost-recovery-finance-model.md) §8.1 gives the
+  sources.
 - **No hold-back.** The base dispatch runs until a window opens, and the battery then
   discharges at full power with whatever charge it holds (PRD §6 decision 3).
 - **PV is not curtailed under the export limit.** The site export limit binds only while
