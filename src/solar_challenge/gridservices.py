@@ -876,21 +876,41 @@ def _displaced_self_use(event_days: _PerHomeEventDays) -> _DisplacedSelfUse:
     )
 
 
-def _home_window_days(sim: "SimulationResults", window: EventWindow, step_hours: float) -> pd.DataFrame:
+def _paid_kw(discharge_kw: npt.NDArray[np.float64], cfg: GridServicesEventsConfig) -> npt.NDArray[np.float64]:
+    """Each step's discharge *cfg* pays for (kW): the discharge itself when *cfg* declares no capacity, else capped at the declaration less NGED's clawback (docs/cost-recovery-finance-model.md §8.1)."""
+    declared, grace, multiplier = cfg.declared_kw_per_home, cfg.grace_factor, cfg.penalisation_multiplier
+    if declared is None or grace is None or multiplier is None:
+        return discharge_kw
+    delivered_share = discharge_kw / declared
+    full_pay_share = 1.0 - grace
+    penalisation = np.where(
+        delivered_share >= full_pay_share,
+        1.0,
+        np.maximum(0.0, full_pay_share - multiplier * (full_pay_share - delivered_share)),
+    )
+    return np.clip(discharge_kw, 0.0, declared) * penalisation
+
+
+def _home_window_days(
+    sim: "SimulationResults", window: EventWindow, step_hours: float, cfg: GridServicesEventsConfig
+) -> pd.DataFrame:
     """One home's rows in *window*, each lasting *step_hours*, grouped by local date, indexed by date in date order.
 
     Columns: discharge_kwh, the battery discharge over the day's rows (kWh);
+    paid_kwh, the discharge *cfg* pays for over them (:func:`_paid_kw`) (kWh);
     export_kwh, the battery export over them (kWh), 0 for a home whose results hold
     no ``battery_export``; and net_import_kw, the mean of grid_import − grid_export
     over them (kW).
     """
     index = sim.battery_discharge.index
     rows = np.flatnonzero(window.mask(index).to_numpy())
+    discharge_kw = sim.battery_discharge.to_numpy(dtype=float)[rows]
     export_kw = np.zeros(len(rows)) if sim.battery_export is None else sim.battery_export.to_numpy(dtype=float)[rows]
     return (
         pd.DataFrame(
             {
-                "discharge_kwh": sim.battery_discharge.to_numpy(dtype=float)[rows] * step_hours,
+                "discharge_kwh": discharge_kw * step_hours,
+                "paid_kwh": _paid_kw(discharge_kw, cfg) * step_hours,
                 "export_kwh": export_kw * step_hours,
                 "net_import_kw": (sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float))[rows],
             }
@@ -898,6 +918,7 @@ def _home_window_days(sim: "SimulationResults", window: EventWindow, step_hours:
         .groupby(index[rows].date)
         .agg(
             discharge_kwh=("discharge_kwh", "sum"),
+            paid_kwh=("paid_kwh", "sum"),
             export_kwh=("export_kwh", "sum"),
             net_import_kw=("net_import_kw", "mean"),
         )
@@ -935,12 +956,13 @@ _DrawnHomes: TypeAlias = list[tuple[tuple[date, ...], pd.DataFrame]]
 def _capacity_window(window: EventWindow, homes: _DrawnHomes) -> _EventDayTotals:
     """*window*'s capacity delivery metered on each of its drawn days, over *homes*.
 
-    A home delivers its in-window discharge over the event's hours on each of its
-    drawn days, 0 on one with no in-window row; the fleet's D(d) sums the homes on
-    the sorted union of their drawn days, a home lacking a day adding 0.
+    A home delivers its paid in-window discharge (:func:`_paid_kw`) over the event's
+    hours on each of its drawn days, 0 on one with no in-window row; the fleet's
+    D(d) sums the homes on the sorted union of their drawn days, a home lacking a
+    day adding 0.
     """
     home_days = [
-        (rows["discharge_kwh"] / window.event_hours).reindex(list(days), fill_value=0.0).to_frame("delivered_kw")
+        (rows["paid_kwh"] / window.event_hours).reindex(list(days), fill_value=0.0).to_frame("delivered_kw")
         for days, rows in homes
     ]
     totals = _fleet_day_totals(home_days, "delivered_kw")
@@ -1007,7 +1029,9 @@ def _metered_homes(
         fleet_results, cfg, [_enrolled_windows(cfg, days) for days in drawn]
     )
     return tuple(
-        _MeteredHome(days, tuple(_home_window_days(sim, window, period.step_hours) for window in cfg.event_windows))
+        _MeteredHome(
+            days, tuple(_home_window_days(sim, window, period.step_hours, cfg) for window in cfg.event_windows)
+        )
         for (sim, _), period, days in zip(battery_homes, periods, drawn, strict=True)
     )
 
@@ -1143,7 +1167,8 @@ class GridServicesAtEvents:
             observed fleet it is the firm spare dispatchable capacity
             :func:`compute_fleet_spare_capacity_kw` gives for the same fleet,
             windows and delivery baseline; for a dispatched fleet, the delivery
-            metered on its drawn event days.
+            metered on its drawn event days, paid delivery when its configuration
+            declares a capacity per battery home.
         per_window_income_gbp: Per-window net income (£), in window order.
             Each entry is the net (post-aggregator-share) availability +
             utilisation income for that window.
@@ -1349,8 +1374,8 @@ class _PricedWindows:
             return ()
         return tuple(_displaced_self_use(event_days) for event_days in self.observed_event_days)
 
-    def battery_export_kwh_per_event(self) -> tuple[float, ...]:
-        """Each window's battery export per event (:func:`_battery_export_kwh_per_event`), from the rows its delivery was metered from when the fleet is dispatched, and from its rows read here, at each home's step length, when it is observed.
+    def battery_export_kwh_per_event(self, cfg: GridServicesEventsConfig) -> tuple[float, ...]:
+        """Each window's battery export per event (:func:`_battery_export_kwh_per_event`), from the rows its delivery was metered from when the fleet is dispatched, and from its rows read here under *cfg*, the pricing, at each home's step length, when it is observed.
 
         Raises:
             ValueError: If, observed, a battery home's index has no step length
@@ -1359,7 +1384,10 @@ class _PricedWindows:
         if self.metered_homes is None:
             steps = [sim.window.step_hours for sim, _ in self.battery_homes]
             per_window = [
-                [_home_window_days(sim, totals.window, step) for (sim, _), step in zip(self.battery_homes, steps, strict=True)]
+                [
+                    _home_window_days(sim, totals.window, step, cfg)
+                    for (sim, _), step in zip(self.battery_homes, steps, strict=True)
+                ]
                 for totals in self.totals
             ]
         else:
@@ -1447,8 +1475,10 @@ def compute_grid_services_at_events(
       each day the window's rows enter;
     * dispatched — the delivery metered on each of the window's drawn days, the
       days :func:`enrolled_event_windows` enrolled the battery homes on.  Under
-      the capacity baseline, ``D(d) = Σ_home Σ_{t∈d∩w} discharge(t)·Δt / h``;
-      under the operational baseline, ``D(d) = max(0, B(d) − N(d))``, where
+      the capacity baseline, ``D(d) = Σ_home Σ_{t∈d∩w} discharge(t)·Δt / h``, or
+      ``paid(t)`` in place of ``discharge(t)`` when *cfg* declares a capacity per
+      battery home, each step capped at it less NGED's clawback
+      (docs/cost-recovery-finance-model.md §8.1); under the operational baseline, ``D(d) = max(0, B(d) − N(d))``, where
       ``N(d) = Σ_home mean_{t∈d∩w}(grid_import − grid_export)`` and ``B(d)`` is
       N's mean over the :data:`OPERATIONAL_BASELINE_DAYS` eligible days with no
       event of any window nearest before *d*, completed with the nearest after.
@@ -1545,5 +1575,5 @@ def compute_grid_services_at_events(
         per_window_displaced_import_gbp_per_year=tuple(
             window_displaced.gbp_per_year for window_displaced in displaced
         ),
-        per_window_battery_export_kwh_per_event=priced.battery_export_kwh_per_event(),
+        per_window_battery_export_kwh_per_event=priced.battery_export_kwh_per_event(cfg),
     )
