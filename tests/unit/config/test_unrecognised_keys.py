@@ -1315,9 +1315,12 @@ class TestScenarioFileBlockKeys:
             "availability_gbp_per_kw_per_event": 2.5,
             "utilisation_gbp_per_mwh": 80.0,
             "delivery_baseline": "capacity",
-            "participation": "observed",
+            "participation": "dispatched",
             "event_day_seed": 4,
             "site_export_limit_kw": 3.5,
+            "declared_kw_per_home": 1.5,
+            "grace_factor": 0.1,
+            "penalisation_multiplier": 2.0,
         }
         finance: dict[str, Any] = {
             "standing_charge_pence_per_day": 70.0,

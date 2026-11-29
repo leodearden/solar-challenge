@@ -9,10 +9,13 @@ than its participation gives them (TestPricingRefusesAMismatchedEnrolment, PRD
 docs/prds/event-dispatch-and-battery-sizing.md §9 B10).  A dispatched fleet is priced from the delivery
 metered on its drawn event days: under the capacity baseline, its battery homes' whole in-window discharge
 (TestCapacityMetering, §9 B8); under the operational baseline, the fall in their net import below its mean
-over the nearest eligible days with no event (TestOperationalMetering, §9 B9).
+over the nearest eligible days with no event (TestOperationalMetering, §9 B9).  A capacity declared per
+battery home is read only for a fleet dispatched on the capacity baseline
+(TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline).
 """
 
 import dataclasses
+import itertools
 import warnings
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta
@@ -492,6 +495,91 @@ class TestCapacityMetering:
             assert len(texts) == 1, texts
             assert "months=(6,)" in texts[0][0]
             assert texts[0][1] == __file__
+
+
+_DECLARATION_FIELDS = ("declared_kw_per_home", "grace_factor", "penalisation_multiplier")
+_A_DECLARATION = {"declared_kw_per_home": 1.0, "grace_factor": 0.05, "penalisation_multiplier": 3.0}
+"""1 kW declared per battery home under NGED's 5% grace and penalisation multiplier of 3."""
+
+
+class TestADeclaredCapacityIsReadOnlyWhenDispatchedOnTheCapacityBaseline:
+    """A declaration, the kW per battery home NGED's clawback is assessed against, is its three fields set together, on a fleet dispatched on the capacity delivery baseline."""
+
+    def test_no_capacity_is_declared_by_default(self) -> None:
+        cfg = GridServicesEventsConfig()
+
+        assert (cfg.declared_kw_per_home, cfg.grace_factor, cfg.penalisation_multiplier) == (None, None, None)
+
+    def test_a_declaration_holds_the_floats_it_reads(self) -> None:
+        cfg = dataclasses.replace(_CAPACITY, declared_kw_per_home=1, grace_factor=0.05, penalisation_multiplier=3)
+
+        held = (cfg.declared_kw_per_home, cfg.grace_factor, cfg.penalisation_multiplier)
+        assert held == (1.0, 0.05, 3.0)
+        assert all(type(value) is float for value in held)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("declared_kw_per_home", 0.0),
+            ("declared_kw_per_home", -1.0),
+            ("grace_factor", -0.1),
+            ("grace_factor", 1.5),
+            ("penalisation_multiplier", -1.0),
+        ],
+    )
+    def test_a_value_outside_its_range_is_refused_naming_the_field_and_the_value(self, field: str, value: float) -> None:
+        with pytest.raises(ConfigurationError) as refused:
+            dataclasses.replace(_CAPACITY, **{**_A_DECLARATION, field: value})
+
+        assert field in str(refused.value)
+        assert repr(value) in str(refused.value)
+
+    @pytest.mark.parametrize(
+        "set_fields",
+        [
+            subset
+            for size in (1, 2)
+            for subset in itertools.combinations(_DECLARATION_FIELDS, size)
+        ],
+    )
+    def test_a_partial_declaration_is_refused_naming_each_field_with_its_value(self, set_fields: tuple[str, ...]) -> None:
+        values = {field: (_A_DECLARATION[field] if field in set_fields else None) for field in _DECLARATION_FIELDS}
+
+        with pytest.raises(ConfigurationError) as refused:
+            dataclasses.replace(_CAPACITY, **values)
+
+        message = str(refused.value)
+        assert all(f"{field}={value!r}" in message for field, value in values.items()), message
+
+    def test_a_declaration_on_an_observed_fleet_is_refused_naming_the_participation(self) -> None:
+        observed = dataclasses.replace(_CAPACITY, participation=EventParticipation.OBSERVED)
+
+        with pytest.raises(ConfigurationError) as refused:
+            dataclasses.replace(observed, **_A_DECLARATION)
+
+        message = str(refused.value)
+        assert all(part in message for part in ("declared_kw_per_home", "participation", "observed")), message
+
+    def test_a_declaration_on_the_operational_baseline_is_refused_naming_the_baseline(self) -> None:
+        operational = dataclasses.replace(_CAPACITY, delivery_baseline="operational")
+
+        with pytest.raises(ConfigurationError) as refused:
+            dataclasses.replace(operational, **_A_DECLARATION)
+
+        message = str(refused.value)
+        assert all(part in message for part in ("declared_kw_per_home", "delivery_baseline", "operational")), message
+
+    @pytest.mark.parametrize(
+        "undeclared",
+        [
+            pytest.param(dataclasses.replace(_CAPACITY, participation=EventParticipation.OBSERVED), id="observed"),
+            pytest.param(dataclasses.replace(_CAPACITY, delivery_baseline="operational"), id="operational"),
+        ],
+    )
+    def test_no_declaration_constructs_under_either_participation_and_baseline(
+        self, undeclared: GridServicesEventsConfig
+    ) -> None:
+        assert dataclasses.replace(undeclared, **dict.fromkeys(_DECLARATION_FIELDS)) == undeclared
 
 
 _OPERATIONAL = GridServicesEventsConfig(participation=EventParticipation.DISPATCHED)

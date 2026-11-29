@@ -1015,6 +1015,11 @@ _EVENTS_NUMERIC_KEYS = tuple(
 )
 
 
+_DECLARATION_KEYS = ("declared_kw_per_home", "grace_factor", "penalisation_multiplier")
+_KEYS_A_DECLARATION_NEEDS = ("participation", "delivery_baseline", *_DECLARATION_KEYS)
+"""The keys of a declaring capacity_at_events block whose declared default, alone, makes its declaration one GridServicesEventsConfig refuses."""
+
+
 class TestFinanceConfigParsingGridServices:
     """Tests for parse_finance_config with a grid_services_model block of type capacity_at_events."""
 
@@ -1037,6 +1042,9 @@ class TestFinanceConfigParsingGridServices:
         "participation": "dispatched",
         "event_day_seed": 7,
         "site_export_limit_kw": 3.68,
+        "declared_kw_per_home": 1.0,
+        "grace_factor": 0.05,
+        "penalisation_multiplier": 3.0,
     }
     _EVENTS_FIELDS: dict[str, object] = {
         **_EVENTS_BLOCK,
@@ -1188,6 +1196,39 @@ class TestFinanceConfigParsingGridServices:
         assert result.grid_services_model.event_day_seed == 7
         assert result.grid_services_model.site_export_limit_kw == 3.68
 
+    def test_the_declaration_keys_parse_to_the_values_they_name(self) -> None:
+        """declared_kw_per_home, grace_factor and penalisation_multiplier parse to the declaration they name."""
+        result = self._parse_events_block(self._EVENTS_BLOCK)
+
+        assert result is not None
+        assert isinstance(result.grid_services_model, GridServicesEventsConfig)
+        cfg = result.grid_services_model
+        assert (cfg.declared_kw_per_home, cfg.grace_factor, cfg.penalisation_multiplier) == (1.0, 0.05, 3.0)
+
+    @pytest.mark.parametrize(("key", "value"), [("participation", "observed"), ("delivery_baseline", "operational")])
+    def test_a_declaration_not_dispatched_on_the_capacity_baseline_is_refused_as_the_events_configuration_refuses_it(
+        self, key: str, value: str
+    ) -> None:
+        assert construction_refusal(
+            lambda: self._parse_events_block({**self._EVENTS_BLOCK, key: value})
+        ) == self._events_refusal(key, value)
+
+    @pytest.mark.parametrize("key", _DECLARATION_KEYS)
+    def test_a_null_declaration_key_beside_the_other_two_is_refused_as_the_events_configuration_refuses_it(
+        self, key: str
+    ) -> None:
+        assert construction_refusal(
+            lambda: self._parse_events_block({**self._EVENTS_BLOCK, key: None})
+        ) == self._events_refusal(key, None)
+
+    def test_a_declaration_all_null_parses_to_no_declaration(self) -> None:
+        nulls = dict.fromkeys(_DECLARATION_KEYS)
+
+        assert self._parse_events_block({**self._EVENTS_BLOCK, **nulls}) == FinanceConfig(
+            **self._BASE,
+            grid_services_model=GridServicesEventsConfig(**{**self._EVENTS_FIELDS, **nulls}),  # type: ignore[arg-type]
+        )
+
     def test_a_block_omitting_the_enrolment_keys_observes_with_seed_0_and_no_site_export_limit(self) -> None:
         result = self._parse_events_block({"band": "high"})
 
@@ -1291,7 +1332,7 @@ class TestFinanceConfigParsingGridServices:
             "scenario.finance.grid_services_model.event_windows[0]", lambda: EventWindow(**window)
         )
 
-    @pytest.mark.parametrize("omitted", list(_EVENTS_BLOCK))
+    @pytest.mark.parametrize("omitted", [key for key in _EVENTS_BLOCK if key not in _KEYS_A_DECLARATION_NEEDS])
     def test_omitted_events_key_takes_its_declared_default(self, omitted: str) -> None:
         """A key the capacity_at_events block omits takes GridServicesEventsConfig's declared default.
 
@@ -1302,6 +1343,16 @@ class TestFinanceConfigParsingGridServices:
         assert self._parse_events_block(block) == FinanceConfig(
             **self._BASE,
             grid_services_model=GridServicesEventsConfig(**fields),  # type: ignore[arg-type]
+        )
+
+    @pytest.mark.parametrize("omitted", _KEYS_A_DECLARATION_NEEDS)
+    def test_an_omitted_key_the_declaration_needs_is_refused_as_its_declared_default_is(self, omitted: str) -> None:
+        """Omitting participation, delivery_baseline or one of the declaration's three keys reads its declared default, which GridServicesEventsConfig refuses beside the rest of the declaration."""
+        block = {key: value for key, value in self._EVENTS_BLOCK.items() if key != omitted}
+        fields = {key: value for key, value in self._EVENTS_FIELDS.items() if key != omitted}
+
+        assert construction_refusal(lambda: self._parse_events_block(block)) == prefixed_construction_refusal(
+            "finance.grid_services_model", lambda: GridServicesEventsConfig(**fields)  # type: ignore[arg-type]
         )
 
     def test_a_block_naming_only_its_type_parses_to_the_declared_defaults(self) -> None:
