@@ -469,8 +469,8 @@ battery SOH, because each battery's SOC floor scales with its SOH
 `tests/integration/test_grid_services_events.py::test_c2_bisection_trial_ages_book_their_own_fleets_event_income`).
 With the default event window, utilisation 0.6 and aggregator share 0.25, one kW
 of firm spare capacity earns (1.00 × 12 + 0.6 × 3 h × 0.060 £/kWh × 12) × 0.75 =
-£9.972 ≈ £9.97 a year in the central band, £4.986 in the low band and £19.944 in
-the high band
+£9.972 ≈ £9.97 a year in the central band, £4.986 in the low band and
+(5.50 × 12 + 0.6 × 3 h × 0.330 £/kWh × 12) × 0.75 = £54.846 in the high band
 (`tests/unit/test_gridservices.py::TestWorkedCapacityAtEventsFigure::test_band_prices_one_kw_of_firm_spare_capacity`).
 An event window that the simulated period never enters prices at £0, and
 the projection (`project_fleet`, and `project_multi_year`) names it in one
@@ -1159,10 +1159,24 @@ The flat rates (£1.5, £12 and £48 per kW of installed discharge power per yea
 in the low, central and high bands) and the events rates are
 independent calibrations of the same three bands, held side by side in
 `gridservices.GRID_SERVICES_RATE_BANDS`. With the default window, utilisation
-0.6 and aggregator share 0.25, the events rates net £4.99, £9.97 and £19.94 per
+0.6 and aggregator share 0.25, the events rates net £4.99, £9.97 and £54.85 per
 kW of firm spare capacity per year (§4). Neither column is derived from the
-other, and both are provisional
-(docs/prds/enhanced-grid-services-capacity-at-events.md open-Q2).
+other. Each events band has its own source, per Leo's ruling on task 1708
+(2026-11-29), and each band's `GridServicesRateBand.provenance` names it:
+
+- **Low and central** bracket what NESO's Demand Flexibility Service paid in
+  the default window. Source: accepted live bids, NESO data portal "DFS
+  Utilisation Report", 2024/25 and 2025/26. One kW accepted in every half-hour
+  of Nov–Feb weekdays 16:00–19:00 grossed £19.8 and £7.4, about £15 and £5.5
+  net of 25%. DFS is pay-as-bid and utilisation-only (DFS Service Terms v4.0,
+  Schedule 1).
+- **High** is NGED's LV Scheduled Utilisation. Source: NGED Connected Data
+  Portal `trades_results_summary.csv`, Winter 2026/27, domestic storage median
+  £214/MWh. Over 85 weekdays of 4 h that is 214 × 0.34 = £72.76 a kW-season
+  gross (about £73), £54.57 net of 25%, against the band's £54.85.
+
+The flat rates keep their own consulting calibration
+(docs/flexibility-buildability.md §1), unchanged.
 
 ### 8.2 TOU Arbitrage / Time-Shift (Endogenous Physics) — Basis C
 

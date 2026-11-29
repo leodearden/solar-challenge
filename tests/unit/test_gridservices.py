@@ -458,13 +458,13 @@ class TestGridServicesRateBands:
         [
             ("low", (0.50, 30.0, 1.5)),
             ("central", (1.00, 60.0, 12.0)),
-            ("high", (2.00, 120.0, 48.0)),
+            ("high", (5.50, 330.0, 48.0)),
         ],
     )
     def test_each_band_holds_its_per_event_rates_and_its_flat_rate(
         self, band: str, rates: tuple[float, float, float]
     ) -> None:
-        """Per band: (£/kW/event, £/MWh, £/kW-of-discharge-power/yr); the per-event rates are unchanged."""
+        """Per band: (£/kW/event, £/MWh, £/kW-of-discharge-power/yr)."""
         resolved = GRID_SERVICES_RATE_BANDS.resolve(band)
 
         assert (
@@ -472,6 +472,22 @@ class TestGridServicesRateBands:
             resolved.utilisation_gbp_per_mwh,
             resolved.flat_gbp_per_kw_per_year,
         ) == rates
+
+    @pytest.mark.parametrize(
+        ("band", "source", "other_source"),
+        [
+            ("low", "DFS Utilisation Report", "LV Scheduled Utilisation"),
+            ("central", "DFS Utilisation Report", "LV Scheduled Utilisation"),
+            ("high", "LV Scheduled Utilisation", "DFS Utilisation Report"),
+        ],
+    )
+    def test_each_band_names_its_own_rate_source(self, band: str, source: str, other_source: str) -> None:
+        """Low and central bracket NESO's DFS; high is NGED's LV Scheduled Utilisation; all keep the flat rate's source."""
+        provenance = GRID_SERVICES_RATE_BANDS.resolve(band).provenance
+
+        assert source in provenance
+        assert other_source not in provenance
+        assert "flexibility-value-buildability-model" in provenance
 
     def test_resolve_takes_a_band_member(self) -> None:
         assert GRID_SERVICES_RATE_BANDS.resolve(GridServicesBand.HIGH) is GRID_SERVICES_RATE_BANDS.high
@@ -1782,14 +1798,15 @@ class TestWorkedCapacityAtEventsFigure:
 
     @pytest.mark.parametrize(
         ("band", "expected"),
-        [("central", 9.972), ("low", 4.986), ("high", 19.944)],
+        [("central", 9.972), ("low", 4.986), ("high", 54.846)],
     )
     def test_band_prices_one_kw_of_firm_spare_capacity(self, band: str, expected: float) -> None:
         """A default 5 kWh battery all year at SOC 3.5 kWh, discharging 0.5 kW.
 
         Spare = min(2.5 − 0.5, (3.5 − 0.5) / 3 h) = 1.0 kW in the default winter
         window. Central: (1.00 × 12 + 0.6 × 3 h × 0.060 £/kWh × 12) × (1 − 0.25)
-        = £9.972; low and high halve and double each rate.
+        = £9.972; low halves central's rates. High: (5.50 × 12 + 0.6 × 3 h ×
+        0.330 £/kWh × 12) × (1 − 0.25) = £54.846.
         """
         idx = pd.date_range(
             "2024-01-01 00:00", "2024-12-31 23:00", freq="h", tz="Europe/London"
