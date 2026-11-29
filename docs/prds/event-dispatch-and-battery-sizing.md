@@ -238,7 +238,11 @@ Every leaf depends on task 224. Labels become task ids at decompose.
 
 ## 11. Out of scope
 
-- **Rate calibration.** What DFS and NGED-style products pay per home is a market-evidence gate, task 1708, which fires when δ lands. The October market reading (DFS and NGED bands, aggregator reports of £120 to £240 a home) is unverified.
+- **Rate calibration.** What DFS and NGED-style products pay per home is a market-evidence gate, task 1708, which fires when δ lands. The October market reading (DFS and NGED bands, aggregator reports of £120 to £240 a home) is unverified. **Ruled 2026-11-29 (task 1708).** The evidence is in `/home/leo/mission-control/consulting/solar-challenge/notes/2026-11-29-grid-services-rate-evidence.md`, outside the repo.
+  - Low and central stay. They bracket what DFS paid in the default window (NESO DFS Utilisation Report: 2024/25 VWAP £226/MWh, about £15/kW-yr net; 2025/26 £133/MWh, about £5.5/kW-yr net).
+  - High widens to NGED LV Scheduled Utilisation: Winter 2026/27 domestic storage median £214/MWh, £73/kW-season gross, about £55/kW-yr net. Task "Widen the high grid-services rate band to NGED LV Scheduled Utilisation and restate every band's provenance (Leo's ruling on gate 1708)" (1810) makes the change.
+  - A separate task, "Price NGED LV Scheduled Utilisation: an enrolled scenario delivering every weekday evening Nov–Feb on the capacity baseline, with NGED's under-delivery clawback" (1812), prices NGED LV Scheduled Utilisation as a scenario.
+  - The £120 to £240 a home aggregator figure remains unverified; NGED's data supports about £45 to £130 a home gross at 1 kW declared.
 - **Hold-back.** A reserve held ahead of the window, and filling to target overnight regardless of the PV forecast. Decision 3 leaves it out; the wrapper is where it would go.
 - **PV curtailment under an export limit.** §5.4 binds only while a battery exports.
 - **The web dashboard and the assistant.** They show what the report shows once S25's rendering carries it.
@@ -247,7 +251,7 @@ Every leaf depends on task 224. Labels become task ids at decompose.
 
 ## 12. Open questions
 
-1. **The DFS baseline text.** §5.5's ten-day mean is the simulator's reading. The October investigation named the product's baseline schedule as a gap. **Suggested resolution:** δ ships the ten-day mean as a named constant with its provenance in the model doc; the rate-calibration task reads the product text and files a change if it differs. Decide during δ.
+1. **The DFS baseline text.** §5.5's ten-day mean is the simulator's reading. The October investigation named the product's baseline schedule as a gap. **Suggested resolution:** δ ships the ten-day mean as a named constant with its provenance in the model doc; the rate-calibration task reads the product text and files a change if it differs. Decide during δ. **Resolved 2026-11-29 (task 1708).** DFS meters by P376 BL01 without the in-day adjustment (NESO DFS Procurement Rules v5.0, Schedule 3): the baseline is the mean of the 10 most recent eligible working days in D-60…D-1, excluding event days; with 5 to 9 such days it uses all of them, and with fewer than 5 the baseline is the outturn; for a non-working day it is the middle 2 of the 4 most recent. Leo kept `OPERATIONAL_BASELINE_DAYS = 10` and ruled that the eligible-day set be aligned with BL01. Task "Operational delivery baseline: choose its ten days as NESO's DFS baseline (P376 BL01) does, working days of any month in the sixty days before the event" (1811) makes the change. Evidence: `/home/leo/mission-control/consulting/solar-challenge/notes/2026-11-29-grid-services-rate-evidence.md`, outside the repo.
 2. **Partial-year periods.** §5.3 scales the event count to the share of a year's eligible days simulated. **Suggested resolution:** as written; γ's tests pin a full year and a two-month window. Decide during γ.
 3. **Victron's inverter efficiency.** The scenario models one round-trip figure on the battery. **Suggested resolution:** ε's scenario folds inverter loss into the battery's charge and discharge efficiencies and says so in its header comment. Decide during ε.
 4. **The reference configuration's default.** **Suggested resolution:** the smallest battery at the smallest PV, as §5.6 says; `--reference` overrides it. Decide during ε.
