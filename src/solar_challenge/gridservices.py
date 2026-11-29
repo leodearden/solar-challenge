@@ -65,7 +65,7 @@ from dataclasses import dataclass, fields
 from datetime import date, timedelta
 from enum import StrEnum
 from fractions import Fraction
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING, NamedTuple, Optional, TypeAlias, TypeVar
 
 import numpy as np
@@ -86,7 +86,7 @@ from solar_challenge.number_fields import (
     read_field,
 )
 from solar_challenge.timebase import SimulationWindow
-from solar_challenge.uk_calendar import is_working_day
+from solar_challenge.uk_calendar import is_clock_change_day, is_working_day
 
 if TYPE_CHECKING:
     from solar_challenge.fleet import FleetResults
@@ -933,6 +933,9 @@ _BL01_LOOKBACK_DAYS = 60
 _BL01_FEWEST_WORKING_DAYS = 5
 """The fewest working days P376 BL01 averages: with fewer, B(d) is the drawn day's own N(d)."""
 
+_BL01_NON_WORKING_DAYS = 4
+"""How many of the most recent non-working days P376 BL01 ranks for a non-working drawn day, averaging the middle two: with fewer, B(d) is N(d)."""
+
 
 @dataclass(frozen=True, eq=False)
 class _MeteredHome:
@@ -974,92 +977,149 @@ def _capacity_window(window: EventWindow, homes: _DrawnHomes) -> _EventDayTotals
     return _EventDayTotals(window=window, days=tuple(totals.index), avail_kw=tuple(totals.tolist()))
 
 
-def _net_import_in_hours_kw(net_import_kw: pd.Series, hours: tuple[int, ...]) -> pd.DataFrame:
-    """The mean of *net_import_kw*, one home's net import on each step (kW), over its rows whose local hour is among *hours*, on each date: a net_import_kw column indexed by date in date order."""
-    in_hours = net_import_kw[net_import_kw.index.hour.isin(hours)]
-    means = in_hours.groupby(in_hours.index.normalize()).mean()
-    return pd.DataFrame({"net_import_kw": means.to_numpy()}, index=means.index.date)
+def _daily(series: pd.Series, column: str, how: str) -> pd.DataFrame:
+    """*series* grouped by local date and aggregated by *how*, 'mean' or 'sum': a *column* column indexed by date in date order."""
+    per_day = series.groupby(series.index.normalize()).agg(how)
+    return pd.DataFrame({column: per_day.to_numpy()}, index=per_day.index.date)
 
 
-def _day_kind(day: date) -> str:
-    """'working day' or 'non-working day', as :func:`~solar_challenge.uk_calendar.is_working_day` classes *day*."""
-    return "working day" if is_working_day(day) else "non-working day"
+def _net_import_in_hours_kw(home: _MeteredHome, hours: tuple[int, ...]) -> pd.DataFrame:
+    """*home*'s mean net import over its rows whose local hour is among *hours*, on each date (kW), as a net_import_kw column (:func:`_daily`)."""
+    net_import_kw = home.net_import_kw
+    return _daily(net_import_kw[net_import_kw.index.hour.isin(hours)], "net_import_kw", "mean")
 
 
-def _like_days(day: date, quiet_days: list[date]) -> list[date]:
-    """The days of *quiet_days*, sorted, of *day*'s kind, working or not."""
-    working = is_working_day(day)
-    return [quiet for quiet in quiet_days if is_working_day(quiet) == working]
+def _fleet_whole_day_net_import_kwh(homes: tuple[_MeteredHome, ...]) -> pd.Series:
+    """The fleet's net import over each whole date (kWh): Σ_home Σ_rows (grid_import − grid_export)·Δt, a home lacking a date adding 0."""
+    return _fleet_day_totals(
+        [_daily(home.net_import_kw * home.period.step_hours, "net_import_kwh", "sum") for home in homes],
+        "net_import_kwh",
+    )
 
 
-def _recent_like_days(day: date, like_days: list[date], first_day: date, count: int) -> list[date]:
-    """The *count* most recent of *like_days*, sorted, in the sixty days before *day*; when those sixty reach before *first_day*, the first simulated day, completed to *count* with the nearest of them after *day*."""
-    lookback_start = day - timedelta(days=_BL01_LOOKBACK_DAYS)
-    recent = [like for like in like_days if lookback_start <= like < day][-count:]
-    if lookback_start >= first_day:
-        return recent
-    after = [like for like in like_days if like > day]
-    return recent + after[: count - len(recent)]
+@dataclass(frozen=True, eq=False)
+class _OperationalBaseline:
+    """What one event window's operational baseline reads of a dispatched fleet to meter a drawn day's delivery, and the days NESO's DFS baseline (P376 BL01) chooses.
+
+    Compared by identity, since a generated == would compare the Series.
+
+    Attributes:
+        net_import_kw: N, the fleet's mean net import over the window's hours on
+            each date it simulates, whatever its month or weekday, indexed by date
+            in date order (kW).
+        quiet_days: The dates of *net_import_kw* that are no window's drawn day,
+            in date order.
+        first_day: The fleet's first simulated day.
+        whole_day_net_import_kwh: The fleet's net import over each whole date
+            (:func:`_fleet_whole_day_net_import_kwh`), computed on its first call.
+    """
+
+    net_import_kw: pd.Series
+    quiet_days: tuple[date, ...]
+    first_day: date
+    whole_day_net_import_kwh: Callable[[], pd.Series]
+
+    def like_days(self, day: date) -> list[date]:
+        """The quiet days of *day*'s kind, in date order: the working days for a working day, else the non-working days other than a clock change."""
+        if is_working_day(day):
+            return [quiet for quiet in self.quiet_days if is_working_day(quiet)]
+        return [quiet for quiet in self.quiet_days if not is_working_day(quiet) and not is_clock_change_day(quiet)]
+
+    def delivered_kw(self, day: date) -> float:
+        """D(d) = max(0, B(d) − N(d)) on drawn *day*; 0.0 when it has no row in the window's hours."""
+        if day not in self.net_import_kw.index:
+            return 0.0
+        return max(0.0, self._baseline_kw(day) - float(self.net_import_kw[day]))
+
+    def _baseline_kw(self, day: date) -> float:
+        """B(d) for drawn *day*, by its kind's BL01 rule."""
+        if is_working_day(day):
+            return self._working_day_baseline_kw(day)
+        return self._non_working_day_baseline_kw(day)
+
+    def _working_day_baseline_kw(self, day: date) -> float:
+        """N's mean over the :data:`OPERATIONAL_BASELINE_DAYS` most recent working days before *day* (:meth:`_recent_like_days`), over all of them from five to nine; N(d) when there are fewer."""
+        baseline_days = self._recent_like_days(day, OPERATIONAL_BASELINE_DAYS)
+        if len(baseline_days) < _BL01_FEWEST_WORKING_DAYS:
+            return float(self.net_import_kw[day])
+        return float(self.net_import_kw[baseline_days].mean())
+
+    def _non_working_day_baseline_kw(self, day: date) -> float:
+        """N's mean over the middle two, ranked by whole-day net import and then by date, of the four most recent non-working days before *day* (:meth:`_recent_like_days`); N(d) when there are fewer than four."""
+        four_days = self._recent_like_days(day, _BL01_NON_WORKING_DAYS)
+        if len(four_days) < _BL01_NON_WORKING_DAYS:
+            return float(self.net_import_kw[day])
+        whole_day_kwh = self.whole_day_net_import_kwh()
+        ranked = sorted(four_days, key=lambda like: (float(whole_day_kwh[like]), like))
+        return float(self.net_import_kw[ranked[1:-1]].mean())
+
+    def _recent_like_days(self, day: date, count: int) -> list[date]:
+        """The *count* most recent like days (:meth:`like_days`) in the sixty days before *day*, in date order; when those sixty reach before the first simulated day, completed to *count* with the nearest after *day*."""
+        like_days = self.like_days(day)
+        lookback_start = day - timedelta(days=_BL01_LOOKBACK_DAYS)
+        recent = [like for like in like_days if lookback_start <= like < day][-count:]
+        if lookback_start >= self.first_day:
+            return recent
+        after = [like for like in like_days if like > day]
+        return recent + after[: count - len(recent)]
 
 
-def _baseline_kw(day: date, net_import: pd.Series, quiet_days: list[date], first_day: date) -> float:
-    """B(d) for drawn *day*, from *net_import*, the fleet's N on each date, and *quiet_days*, its dates with no event: N's mean over the :data:`OPERATIONAL_BASELINE_DAYS` most recent days of *day*'s kind (:func:`_recent_like_days`), or over all of them when there are at least five; N(d) when there are fewer."""
-    baseline_days = _recent_like_days(day, _like_days(day, quiet_days), first_day, OPERATIONAL_BASELINE_DAYS)
-    if len(baseline_days) < _BL01_FEWEST_WORKING_DAYS:
-        return float(net_import[day])
-    return float(net_import[baseline_days].mean())
-
-
-def _refuse_a_drawn_day_with_no_like_day(window: EventWindow, drawn: tuple[date, ...], quiet_days: list[date]) -> None:
-    """Refuse *window* when one of its *drawn* days has no day of its kind among *quiet_days*, the fleet's dates with no event.
+def _refuse_a_drawn_day_with_no_like_day(
+    window: EventWindow, drawn: tuple[date, ...], baseline: _OperationalBaseline
+) -> None:
+    """Refuse *window* when one of its *drawn* days has no like day (:meth:`_OperationalBaseline.like_days`) anywhere the fleet simulates.
 
     Raises:
         ConfigurationError: Naming the window, the first such drawn day and its
             kind, the operational delivery baseline and the remedies.
     """
-    unbaselined = next((day for day in drawn if not _like_days(day, quiet_days)), None)
+    unbaselined = next((day for day in drawn if not baseline.like_days(day)), None)
     if unbaselined is None:
         return
-    kind = _day_kind(unbaselined)
+    kind, like_kind = (
+        ("working day", "working day")
+        if is_working_day(unbaselined)
+        else ("non-working day", "non-working day other than a clock change")
+    )
     raise ConfigurationError(
         f"The operational delivery baseline meters event window months={window.months}, "
         f"weekdays={window.weekdays}, hours={window.hours} on each drawn day against the days of its "
         f"kind with no event, but drawn day {unbaselined.isoformat()} is a {kind} and the fleet "
-        f"simulates no {kind} with no event to baseline it on: simulate more days, "
+        f"simulates no {like_kind} with no event to baseline it on: simulate more days, "
         "or measure delivery against the capacity delivery baseline"
     )
 
 
 def _operational_window(
-    window: EventWindow, drawn: tuple[date, ...], homes: tuple[_MeteredHome, ...], event_days: frozenset[date]
+    window: EventWindow,
+    drawn: tuple[date, ...],
+    homes: tuple[_MeteredHome, ...],
+    event_days: frozenset[date],
+    whole_day_net_import_kwh: Callable[[], pd.Series],
 ) -> _EventDayTotals:
     """*window*'s operational delivery metered on each of its *drawn* days, over *homes*.
 
     N(b) sums the homes' mean net import over the rows of date *b* in the window's
     hours, whatever its month or weekday, a home lacking a date adding 0.  B(d) is
-    N's mean over the days NESO's DFS baseline (P376 BL01) chooses
-    (:func:`_baseline_kw`) among the dates that are none of *event_days*, every
-    window's drawn days.  A drawn day delivers ``max(0, B(d) − N(d))``, 0 on one
-    with no row in the window's hours.
+    N's mean over the days NESO's DFS baseline (P376 BL01) chooses among the dates
+    that are none of *event_days*, every window's drawn days
+    (:class:`_OperationalBaseline`).  A drawn day delivers ``max(0, B(d) − N(d))``,
+    0 on one with no row in the window's hours.
 
     Raises:
         ConfigurationError: As :func:`_refuse_a_drawn_day_with_no_like_day` does.
     """
     if not drawn:
         return _EventDayTotals(window=window, days=(), avail_kw=())
-    net_import = _fleet_day_totals(
-        [_net_import_in_hours_kw(home.net_import_kw, window.hours) for home in homes], "net_import_kw"
+    net_import = _fleet_day_totals([_net_import_in_hours_kw(home, window.hours) for home in homes], "net_import_kw")
+    baseline = _OperationalBaseline(
+        net_import_kw=net_import,
+        quiet_days=tuple(day for day in net_import.index if day not in event_days),
+        first_day=min(home.period.first_day for home in homes),
+        whole_day_net_import_kwh=whole_day_net_import_kwh,
     )
-    quiet_days = [day for day in net_import.index if day not in event_days]
-    _refuse_a_drawn_day_with_no_like_day(window, drawn, quiet_days)
-    first_day = min(home.period.first_day for home in homes)
-    delivered = [
-        max(0.0, _baseline_kw(day, net_import, quiet_days, first_day) - float(net_import[day]))
-        if day in net_import.index
-        else 0.0
-        for day in drawn
-    ]
-    return _EventDayTotals(window=window, days=drawn, avail_kw=tuple(delivered))
+    _refuse_a_drawn_day_with_no_like_day(window, drawn, baseline)
+    return _EventDayTotals(window=window, days=drawn, avail_kw=tuple(map(baseline.delivered_kw, drawn)))
 
 
 def _net_import_kw(sim: "SimulationResults") -> pd.Series:
@@ -1113,12 +1173,14 @@ def _metered_totals(
             )
         case DeliveryBaseline.OPERATIONAL:
             event_days = frozenset(day for home in metered_homes for days in home.drawn for day in days)
+            whole_day_net_import_kwh = cache(partial(_fleet_whole_day_net_import_kwh, metered_homes))
             return tuple(
                 _operational_window(
                     window,
                     tuple(sorted({day for home in metered_homes for day in home.drawn[position]})),
                     metered_homes,
                     event_days,
+                    whole_day_net_import_kwh,
                 )
                 for position, window in enumerate(cfg.event_windows)
             )
@@ -1551,13 +1613,15 @@ def compute_grid_services_at_events(
       baseline, ``D(d) = max(0, B(d) − N(d))``, where
       ``N(b) = Σ_home mean_{t∈b, hour(t)∈w.hours}(grid_import − grid_export)``
       on any simulated date *b*, and ``B(d)`` is N's mean over the days NESO's
-      DFS baseline (P376 BL01) chooses among the days of *d*'s kind, working
-      or not, with no event of any window: the
-      :data:`OPERATIONAL_BASELINE_DAYS` most recent in the sixty days before
-      *d*, all of them when there are five to nine, and ``B(d) = N(d)`` when
-      there are fewer.  When those sixty days reach before the fleet's first
-      simulated day, the days before *d* are first completed with the nearest
-      after it.
+      DFS baseline (P376 BL01) chooses among the days with no event of any
+      window in the sixty before *d*.  For a working *d*, those are the
+      :data:`OPERATIONAL_BASELINE_DAYS` most recent working days, all of them
+      when there are five to nine, and ``B(d) = N(d)`` when there are fewer.
+      For a non-working *d*, they are the middle two, by the fleet's whole-day
+      net import, of the four most recent non-working days other than a clock
+      change, and ``B(d) = N(d)`` when there are fewer than four.  When those
+      sixty days reach before the fleet's first simulated day, the days before
+      *d* are first completed with the nearest after it.
 
     **Rate resolution** (override precedence):
 
@@ -1618,9 +1682,11 @@ def compute_grid_services_at_events(
             :func:`enrolled_event_windows` over the home's simulated days when
             dispatched.  The message names the participation, the home's position
             and name, and the days expected and found.  Or if, dispatched under the
-            operational baseline, a window draws a day of a kind, working or not,
-            of which the fleet simulates no day without an event to baseline it
-            on, naming the window, the first such drawn day and its kind.
+            operational baseline, a window draws a working day and the fleet
+            simulates no working day without an event, or a non-working day and
+            it simulates no non-working day other than a clock change without an
+            event, to baseline it on, naming the window, the first such drawn
+            day and its kind.
         ValueError: If a battery home's index has no step length to read its
             displaced self-use at (:attr:`SimulationResults.window` refuses it:
             its rows are not evenly spaced, or it has one row and no
