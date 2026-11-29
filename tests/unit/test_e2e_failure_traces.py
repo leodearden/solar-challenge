@@ -5,7 +5,8 @@ With TRACE_ROOT_OPTION, each session keeps its failed tests' traces in a directo
 of its own under that root, names it in its header, and names each failed test's
 directory in that test's report. The per-task verify installs no e2e extra, so the
 sessions here run the e2e conftest with a stand-in for pytest-playwright's
-`--tracing` option and per-test `output_path` fixture, the two it relies on. Each
+`--tracing` option and per-test `output_path` fixture, the two it relies on, and
+block pytest-playwright itself, which an environment with the e2e extra loads. Each
 session records the `output_path` its tests receive, and the stand-in records the
 value it returned, so no slug is recomputed here. tests/e2e/test_failure_traces.py
 checks the same layout with real Playwright, in the offline lane's e2e job.
@@ -73,6 +74,8 @@ _HEADER = "Playwright traces of failed tests: "
 
 _SECTION_RULE = re.compile(r"-+ Playwright trace -+")
 
+_NO_PYTEST_PLAYWRIGHT = ("-p", "no:playwright")
+
 
 @pytest.fixture
 def e2e_suite_with_playwright_stand_in(
@@ -86,7 +89,9 @@ def e2e_suite_with_playwright_stand_in(
 
 
 def _run(pytester: pytest.Pytester, *options: str) -> pytest.RunResult:
-    return pytester.runpytest_subprocess("-p", "playwright_stand_in", "-p", "no:cacheprovider", *options, "e2e")
+    return pytester.runpytest_subprocess(
+        *_NO_PYTEST_PLAYWRIGHT, "-p", "playwright_stand_in", "-p", "no:cacheprovider", *options, "e2e"
+    )
 
 
 def _recorded(pytester: pytest.Pytester, record: str, test_name: str) -> Path:
@@ -162,7 +167,7 @@ def test_a_trace_root_without_tracing_on_is_a_usage_error_naming_both_options(
     e2e_suite_with_playwright_stand_in: pytest.Pytester, tmp_path: Path, plugin_options: tuple[str, ...]
 ) -> None:
     result = e2e_suite_with_playwright_stand_in.runpytest_subprocess(
-        *plugin_options, "-p", "no:cacheprovider", TRACE_ROOT_OPTION, str(tmp_path / "traces"), "e2e"
+        *_NO_PYTEST_PLAYWRIGHT, *plugin_options, "-p", "no:cacheprovider", TRACE_ROOT_OPTION, str(tmp_path / "traces"), "e2e"
     )
 
     assert result.ret == pytest.ExitCode.USAGE_ERROR
