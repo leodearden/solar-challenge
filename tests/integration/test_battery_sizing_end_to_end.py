@@ -114,7 +114,7 @@ def _measured(
 
 @pytest.fixture(scope="module")
 def weekdays(sizing: ModuleType, tmp_path_factory: pytest.TempPathFactory) -> _Measured:
-    """Two homes over Monday and Tuesday 2024-01-15/16, two eligible weekdays: the draw takes one, and the other baselines it.
+    """Two homes over Monday and Tuesday 2024-01-15/16, two eligible weekdays: the draw takes one, and the other is the only working day to baseline it on, fewer than P376 BL01's five, so it delivers 0.
 
     It takes about 20 s, and every pytest-xdist worker that runs one of its tests builds it
     again, so its checks share two tests: one of the sweeps, one of the fleets simulated.
