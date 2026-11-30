@@ -169,7 +169,8 @@ Read off the tables:
   configuration and band, and the dispatched outlay is above the observed outlay.
 - The two 10.24 kWh configurations have the same capex, since the battery inverter is
   unpriced (§5). Their outlays differ by at most £8.55 a year in any band and participation,
-  the central band's dispatched pair, where 2.4 kW now ranks first and 3.68 kW second.
+  the central band's dispatched pair, where 2.4 kW now ranks first and 3.68 kW second. That
+  swap comes from the representative householder, not from BL01 (the last bullet).
 - At the high band the 15.36 kWh / 3.68 kW configuration ranks first in both
   participations, where task 1707's rates ranked it third dispatched and second observed.
   Its events income is £120.86 a home a year dispatched and £133.43 observed; the observed
@@ -177,10 +178,22 @@ Read off the tables:
   330 / 120). Its outlay at the solved rate is £78.58 and £102.00 a year below the
   reference's. In the low and central bands it still ranks third.
 - Against task 1810's run, the BL01 baseline moved each dispatched row's events income by at
-  most £0.29 a home a year (the 5.12 kWh row at the high band, £10.91 to £11.20). Its
-  outlays at the solved rate moved by up to £7.41 a year (the same row, £677.66 to
-  £685.07), more than the year-1 income column shows, since the solve runs over the
-  25-year projection (§3). No configuration's verdict changed.
+  most £0.29 a home a year (the 5.12 kWh row at the high band, £10.91 to £11.20), and its
+  solved rate by at most 0.01 p/kWh. At those rates, four dispatched rows' outlays moved by
+  £5.52 to £7.41 a year: the low band's 15.36 kWh row (£669.48 to £663.96 at 11.13 p both
+  times), the central band's two 10.24 kWh rows (2.4 kW £647.43 to £641.44 at 9.58 p,
+  3.68 kW £643.98 to £649.99 at 9.59 then 9.60 p), and the high band's 5.12 kWh row
+  (£677.66 to £685.07 while its rate fell from 7.90 to 7.89 p). The high band's move also
+  widens each of its larger rows' outlay change against that reference by about £7.4. The
+  other dispatched rows' outlays moved by at most £0.06.
+- Those four moves come neither from BL01 nor from the 25-year solve. BL01 changes no
+  simulated import or own use, so a home's outlay moves only with the solved rate, in the
+  same direction, and a 0.01 p/kWh move shifts it by under £1 on a home's yearly own use.
+  The outlay column is the representative householder's: the home whose age-0 outlay is
+  closest to the fleet's median (`finance.bill_distribution`). With 20 homes that median is
+  the mean of the two middle outlays, which are equally far from it, so float rounding
+  picks one of them, and a rate move too small to show at two decimals can switch it. No
+  configuration's verdict changed.
 
 ## 5. What the Run Leaves Out
 
