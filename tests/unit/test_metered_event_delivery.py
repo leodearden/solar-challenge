@@ -751,6 +751,13 @@ _EVERY_WINTER_WEEKEND_MORNING = EventWindow(
     months=(1, 2), weekdays=(5, 6), hours=(8,), events_per_year=16, event_hours=1.0
 )
 """January and February weekend days at 08:00, 16 events a year: over the first quarter of 2024 it draws all 16 of them."""
+_ONE_JANUARY_WEEK = (date(2024, 1, 8), date(2024, 1, 14))
+_ONE_OCTOBER_TUESDAY_EVENT = EventWindow(months=(10,), weekdays=(1,), hours=(17,), events_per_year=1, event_hours=1.0)
+
+
+def _every_day_at_8_of(months: tuple[int, ...], weekdays: tuple[int, ...]) -> EventWindow:
+    """An event window at 08:00 whose events fall on every day of *months* and *weekdays* that a run simulates."""
+    return EventWindow(months=months, weekdays=weekdays, hours=(8,), events_per_year=366, event_hours=1.0)
 
 
 class TestOperationalMetering:
@@ -761,7 +768,7 @@ class TestOperationalMetering:
     N(d).  For a non-working drawn day they are the middle two, by the fleet's whole-day net import, of the
     four most recent non-working days with no event in the sixty before it, clock-change Sundays aside, and
     none when there are fewer than four.  When the sixty days reach before the run, the days before are
-    completed with the nearest after.
+    completed with the nearest after, and the counts are read on the completed days.
     """
 
     def test_a_drawn_day_delivers_its_fall_in_net_import_below_the_non_event_days(self) -> None:
@@ -810,6 +817,27 @@ class TestOperationalMetering:
         breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
 
         assert breakdown.per_window_avail_kw == pytest.approx((2 * (1.0 + 0.5),))
+
+    @pytest.mark.parametrize(
+        ("window", "like_day_count"),
+        [
+            pytest.param(_ONE_EVENT_A_WINTER, 4, id="4-working-days-deliver-0"),
+            pytest.param(_JANUARY_WEEKEND_MORNINGS, 1, id="1-non-working-day-delivers-0"),
+        ],
+    )
+    def test_a_run_too_short_to_complete_bl01_s_fewest_days_delivers_0(
+        self, window: EventWindow, like_day_count: int
+    ) -> None:
+        """A week's run: completed with every day of the drawn day's kind after it, its days are fewer than BL01's five working or four non-working days, though each imports above the drawn day."""
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(window,))
+        (drawn,) = drawn_event_days(window, every_date(*_ONE_JANUARY_WEEK), cfg.event_day_seed, position=0)
+        like_days = [day for day in _eligible(window, _ONE_JANUARY_WEEK) if day != drawn]
+        assert len(like_days) == like_day_count
+        home = _importing_home(window, {**dict.fromkeys(like_days, 1.0), drawn: 0.0}, {drawn: 0.5}, _ONE_JANUARY_WEEK)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw == (0.0,)
 
     def test_a_november_event_day_is_baselined_on_the_october_and_november_working_days_before_it(self) -> None:
         """Not on the February days of its window, which the ten nearest eligible days would reach."""
@@ -885,6 +913,46 @@ class TestOperationalMetering:
         breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
 
         assert breakdown.per_window_avail_kw[0] == pytest.approx(delivered_kw)
+
+    def test_the_working_day_sixty_days_before_the_drawn_day_is_a_baseline_day(self) -> None:
+        """Friday 30 August 2024, the last working day before September, is the fifth working day the other windows' events leave in the sixty before Tuesday 29 October: the five are averaged, not N(d) taken."""
+        other_windows = (_every_day_at_8_of((9,), (0, 1, 2, 3, 4)), _every_day_at_8_of((10,), (0, 2, 3, 4)))
+        period = (date(2024, 8, 1), date(2024, 10, 29))
+        cfg = dataclasses.replace(
+            _OPERATIONAL, event_windows=(_ONE_OCTOBER_TUESDAY_EVENT, *other_windows), event_day_seed=0
+        )
+        dates = every_date(*period)
+        (drawn,) = drawn_event_days(_ONE_OCTOBER_TUESDAY_EVENT, dates, 0, position=0)
+        sixty_days_before = date(2024, 8, 30)
+        assert drawn == date(2024, 10, 29) and drawn - sixty_days_before == timedelta(days=60)
+        for position, other in enumerate(other_windows, start=1):
+            assert drawn_event_days(other, dates, 0, position=position) == tuple(_eligible(other, period))
+        earlier_tuesdays = [date(2024, 10, day) for day in (1, 8, 15, 22)]
+        imports = {sixty_days_before: 1.5, **dict.fromkeys(earlier_tuesdays, 1.0), drawn: 0.0}
+        home = _importing_home(_any_day_at(17), imports, {drawn: 0.5}, period)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * ((1.5 + 4 * 1.0) / 5 + 0.5))
+
+    def test_a_run_starting_sixty_days_before_the_drawn_day_is_not_completed_with_days_after_it(self) -> None:
+        """Saturday 13 January, the first simulated day, is sixty days before 13 March: its eight March working days are averaged, not completed to ten with 14 and 15 March."""
+        window = _one_event_a_year((3,), hour=17)
+        period = (date(2024, 1, 13), date(2024, 3, 31))
+        cfg = dataclasses.replace(_OPERATIONAL, event_windows=(window, _EVERY_WINTER_WEEKDAY_MORNING), event_day_seed=9)
+        dates = every_date(*period)
+        (drawn,) = drawn_event_days(window, dates, 9, position=0)
+        assert drawn == date(2024, 3, 13) and drawn - period[0] == timedelta(days=60)
+        assert drawn_event_days(_EVERY_WINTER_WEEKDAY_MORNING, dates, 9, position=1) == tuple(
+            _eligible(_EVERY_WINTER_WEEKDAY_MORNING, period)
+        )
+        eight_before = [date(2024, 3, day) for day in (1, 4, 5, 6, 7, 8, 11, 12)]
+        imports = {**dict.fromkeys(_eligible(window, period), 3.0), **dict.fromkeys(eight_before, 1.0), drawn: 0.0}
+        home = _importing_home(_any_day_at(17), imports, {drawn: 0.5}, period)
+
+        breakdown = compute_grid_services_at_events(_enrolled_fleet(cfg, home, home), cfg)
+
+        assert breakdown.per_window_avail_kw[0] == pytest.approx(2 * (1.0 + 0.5))
 
     def test_another_window_s_drawn_day_is_never_a_baseline_day(self) -> None:
         mornings = dataclasses.replace(_ONE_EVENT_A_WINTER, hours=(8,))
