@@ -2,7 +2,7 @@
 """A dispatched fleet's events income, end to end: `finance run` prices the delivery metered from its own enrolled run.
 
 docs/prds/event-dispatch-and-battery-sizing.md's signal, B11 and B12, on the real engine. The
-scenario is two Economy 7 battery homes and a PV-only home over a sunless winter week, so every
+scenario is two Economy 7 battery homes and a PV-only home over twelve sunless winter days, so every
 kWh the fleet exports is battery export. `finance run` on its dispatched configuration renders the
 metered rows. It refuses a fleet whose homes were not enrolled. The enrolled run's bills carry the
 import its events caused. Each projection age is priced from its own aged, enrolled run.
@@ -45,12 +45,15 @@ from tests._finance_builders import make_fleet_results_of, make_sim_results
 from tests._markdown_tables import row_cells
 from tests._synthetic_weather import sunless_tmy
 
-_FIRST_DAY = date(2024, 1, 15)
+_FIRST_DAY = date(2024, 1, 8)
 _LAST_DAY = date(2024, 1, 19)
 _EVENT_WINDOW = EventWindow(
     months=(11, 12, 1, 2), weekdays=(0, 1, 2, 3, 4), hours=(16, 17, 18), events_per_year=35, event_hours=3.0
 )
-"""35 events over 2024's 87 eligible days: over the scenario's five weekdays, 35 × 5/87 draws 2."""
+"""35 events over 2024's 87 eligible days: over the scenario's ten weekdays, 35 × 10/87 draws 4.
+
+That leaves six working days with no event, at least the five the operational baseline averages.
+"""
 _EVENT_DAY_SEED = 5
 _SEG_PENCE_PER_KWH = 15.0
 _WINDOW_HEADING = "### This window's fleet, the same under every assumption"
@@ -198,6 +201,7 @@ def test_finance_run_on_a_dispatched_scenario_prices_the_delivery_metered_from_i
         "Model: **capacity at events, central band, operational delivery baseline, dispatched participation**" in lines
     ), result.output
     breakdown = compute_grid_services_at_events(priced[0], _pricing(load_scenario(path)))
+    assert breakdown.per_window_avail_kw[0] > 0
     assert row_cells(result.output, _WINDOW_HEADING, "Annual fleet income") == [f"£{breakdown.annual_income_gbp:,.0f}"]
     for label, figure in (
         ("Per-event metered delivery", breakdown.per_window_avail_kw),
@@ -220,7 +224,7 @@ def test_finance_run_refuses_a_dispatched_scenario_whose_fleet_was_not_enrolled(
         (position, home) for position, home in enumerate(stored_homes) if home.battery_config is not None
     )
     un_enrolled = make_fleet_results_of(
-        [make_sim_results(days=5, first_day=_FIRST_DAY) for _ in stored_homes], homes=stored_homes
+        [make_sim_results(days=(_LAST_DAY - _FIRST_DAY).days + 1, first_day=_FIRST_DAY) for _ in stored_homes], homes=stored_homes
     )
 
     result = invoke_finance_run([str(path)], un_enrolled)

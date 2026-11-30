@@ -1062,27 +1062,57 @@ event window w and drawn day d, with Δt the step length and `h = event_hours`:
 
 ```
 capacity:     D(d) = Σ_home Σ_{t∈d∩w} discharge(t) · Δt / h
-operational:  N(d) = Σ_home mean_{t∈d∩w}(import(t) − export(t))   a home lacking d adds 0
-              B(d) = mean of N over the OPERATIONAL_BASELINE_DAYS = 10 days w is
-                     eligible on with no event of any window, nearest before d,
-                     completed with the nearest after d when fewer precede it
+operational:  N(b) = Σ_home mean_{t∈b, hour(t)∈w's hours}(import(t) − export(t))
+                     on any simulated date b, whatever its month or weekday;
+                     a home lacking b adds 0
+              L(d) = the days with no event of any window of d's kind: working
+                     days (Monday to Friday, no bank holiday) for a working d,
+                     non-working days other than a clock change for a
+                     non-working d
+              R(d) = the most recent days of L(d) in d−60 … d−1, at most
+                     OPERATIONAL_BASELINE_DAYS = 10 for a working d and 4 for
+                     a non-working d; when d−60 is before the fleet's first
+                     simulated day, completed to that count with the nearest
+                     days of L(d) after d
+              B(d) = working d:     mean of N over R(d) when it holds 5 or
+                                    more, else N(d)
+                     non-working d: mean of N over the middle two of R(d),
+                                    ranked by the fleet's whole-day net import
+                                    Σ_home Σ_{t∈b}(import(t) − export(t))·Δt
+                                    and then by date, when it holds 4, else N(d)
               D(d) = max(0, B(d) − N(d))
 booked_w     = mean over w's drawn days d of D(d)      the figure §4 prices
 ```
 
 A drawn day with no row in the window delivers 0. A window that draws no day of
 the simulated days prices £0 and warns, as a window the index never enters
-does. Under the operational baseline, a window that draws a day but leaves no
-eligible day without an event to baseline it on is refused with a
-`ConfigurationError` naming the window: simulate more days, or meter against the
-capacity baseline. The 50% and 90% figures are D's, by the rank rule below.
-`gridservices.OPERATIONAL_BASELINE_DAYS`, the ten, is the simulator's reading
-of a DFS-style historical baseline, the mean of recent like days. The product
-text that would fix it has not been read
-(docs/prds/event-dispatch-and-battery-sizing.md §12 question 1), and the
-rate-calibration gate, task 1708, reads it. Displaced self-use is not reported
-under dispatched: the run's simulated grid import already holds what the events
-caused, so the bills on the simulated own-use basis include it, and its event
+does. Under the operational baseline, a window is refused with a
+`ConfigurationError` when it draws a working day and the fleet simulates no
+working day without an event, or a non-working day and it simulates no
+non-working day other than a clock change without an event. The message names
+the window, the first such drawn day as an ISO date, and its kind: simulate more
+days, or meter against the capacity baseline. A lookback that merely comes up
+short is never refused: B(d) is then N(d), and the day delivers 0. The 50% and
+90% figures are D's, by the rank rule below.
+
+The operational baseline is NESO's DFS baseline: P376 BL01 without the in-day
+adjustment, as NESO's DFS Procurement Rules v5.0 (effective 18 May 2026),
+Schedule 3, Part 3, set it, and as NESO kept it for domestic participants in its
+February 2026 consultation outcome. `gridservices.OPERATIONAL_BASELINE_DAYS`,
+the ten, is BL01's count of working days. Leo's ruling on task 1708
+(2026-11-29) kept it and aligned the days it averages with BL01's
+(docs/prds/event-dispatch-and-battery-sizing.md §12 question 1). The one
+departure from BL01 is the simulation boundary: when d−60 is before the first
+simulated day, the days before d are completed with the nearest after it, and
+BL01's counts then apply to the completed list. The calendar is the statutory
+England & Wales bank holidays, with their substitute days
+(`src/solar_challenge/uk_calendar.py`, `tests/unit/test_uk_calendar.py`).
+One-off proclaimed holidays, such as 2022's jubilee and state funeral and
+2023's coronation, are not modelled. The clock changes are the last Sundays of
+March and October.
+
+Displaced self-use is not reported under dispatched: the run's simulated grid
+import already holds what the events caused, so the bills on the simulated own-use basis include it, and its event
 export earns each home's SEG rate there. Bills on the override basis split each
 home's demand and generation by the fixed self-consumption share whatever the
 run imported, so they leave that import out, and the displaced self-use is then
