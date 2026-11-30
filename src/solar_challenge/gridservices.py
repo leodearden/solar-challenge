@@ -66,7 +66,7 @@ from datetime import date, timedelta
 from enum import StrEnum
 from fractions import Fraction
 from functools import cache, partial
-from typing import TYPE_CHECKING, NamedTuple, Optional, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, Literal, NamedTuple, Optional, TypeAlias, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -939,7 +939,7 @@ _BL01_NON_WORKING_DAYS = 4
 
 @dataclass(frozen=True, eq=False)
 class _MeteredHome:
-    """One dispatched battery home's drawn days, its rows in each event window and its net import, read once from its results, in window order.
+    """One dispatched battery home's drawn days and its rows in each event window, read once from its results, in window order.
 
     Compared by identity, since a generated == would compare the frames.
 
@@ -947,13 +947,14 @@ class _MeteredHome:
         drawn: Each window's days drawn over the home's simulated days (:func:`_drawn_days_by_window`).
         window_days: Each window's rows of the home grouped by date, with the
             discharge its pricing pays for (:func:`_home_window_days`).
-        net_import_kw: The home's grid_import − grid_export on each step (kW).
+        results: The home's results, which only the operational baseline reads
+            further, for its net import (:meth:`_HomeNetImport.of`).
         period: The home's simulated period (:attr:`SimulationResults.window`).
     """
 
     drawn: tuple[tuple[date, ...], ...]
     window_days: tuple[pd.DataFrame, ...]
-    net_import_kw: pd.Series
+    results: "SimulationResults"
     period: SimulationWindow
 
 
@@ -977,24 +978,48 @@ def _capacity_window(window: EventWindow, homes: _DrawnHomes) -> _EventDayTotals
     return _EventDayTotals(window=window, days=tuple(totals.index), avail_kw=tuple(totals.tolist()))
 
 
-def _daily(series: pd.Series, column: str, how: str) -> pd.DataFrame:
-    """*series* grouped by local date and aggregated by *how*, 'mean' or 'sum': a *column* column indexed by date in date order."""
+def _daily(series: pd.Series, column: str, how: Literal["mean", "sum"]) -> pd.DataFrame:
+    """*series* grouped by local date and aggregated by *how*: a *column* column indexed by date in date order."""
     per_day = series.groupby(series.index.normalize()).agg(how)
     return pd.DataFrame({column: per_day.to_numpy()}, index=per_day.index.date)
 
 
-def _net_import_in_hours_kw(home: _MeteredHome, hours: tuple[int, ...]) -> pd.DataFrame:
-    """*home*'s mean net import over its rows whose local hour is among *hours*, on each date (kW), as a net_import_kw column (:func:`_daily`)."""
-    net_import_kw = home.net_import_kw
-    return _daily(net_import_kw[net_import_kw.index.hour.isin(hours)], "net_import_kw", "mean")
+@dataclass(frozen=True, eq=False)
+class _HomeNetImport:
+    """One dispatched battery home's net import on each step and each step's local hour, read once from its results for the operational baseline.
+
+    Compared by identity, since a generated == would compare the arrays.
+
+    Attributes:
+        kw: The home's grid_import − grid_export on each step (kW).
+        hour: Each step's local hour, in step order.
+        period: The home's simulated period (:attr:`SimulationResults.window`).
+    """
+
+    kw: pd.Series
+    hour: npt.NDArray[np.int32]
+    period: SimulationWindow
+
+    @classmethod
+    def of(cls, home: _MeteredHome) -> "_HomeNetImport":
+        """*home*'s net import, read from its results."""
+        sim = home.results
+        index = sim.grid_import.index
+        kw = sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float)
+        return cls(kw=pd.Series(kw, index=index), hour=index.hour.to_numpy(dtype=np.int32), period=home.period)
+
+    def in_hours_kw(self, hours: tuple[int, ...]) -> pd.DataFrame:
+        """The mean net import over the steps whose local hour is among *hours*, on each date (kW), as a net_import_kw column (:func:`_daily`)."""
+        return _daily(self.kw[np.isin(self.hour, hours)], "net_import_kw", "mean")
+
+    def whole_day_kwh(self) -> pd.DataFrame:
+        """The net import over each whole date (kWh), as a net_import_kwh column (:func:`_daily`)."""
+        return _daily(self.kw * self.period.step_hours, "net_import_kwh", "sum")
 
 
-def _fleet_whole_day_net_import_kwh(homes: tuple[_MeteredHome, ...]) -> pd.Series:
+def _fleet_whole_day_net_import_kwh(homes: tuple[_HomeNetImport, ...]) -> pd.Series:
     """The fleet's net import over each whole date (kWh): Σ_home Σ_rows (grid_import − grid_export)·Δt, a home lacking a date adding 0."""
-    return _fleet_day_totals(
-        [_daily(home.net_import_kw * home.period.step_hours, "net_import_kwh", "sum") for home in homes],
-        "net_import_kwh",
-    )
+    return _fleet_day_totals([home.whole_day_kwh() for home in homes], "net_import_kwh")
 
 
 @dataclass(frozen=True, eq=False)
@@ -1093,7 +1118,7 @@ def _refuse_a_drawn_day_with_no_like_day(
 def _operational_window(
     window: EventWindow,
     drawn: tuple[date, ...],
-    homes: tuple[_MeteredHome, ...],
+    homes: tuple[_HomeNetImport, ...],
     event_days: frozenset[date],
     whole_day_net_import_kwh: Callable[[], pd.Series],
 ) -> _EventDayTotals:
@@ -1111,7 +1136,7 @@ def _operational_window(
     """
     if not drawn:
         return _EventDayTotals(window=window, days=(), avail_kw=())
-    net_import = _fleet_day_totals([_net_import_in_hours_kw(home, window.hours) for home in homes], "net_import_kw")
+    net_import = _fleet_day_totals([home.in_hours_kw(window.hours) for home in homes], "net_import_kw")
     baseline = _OperationalBaseline(
         net_import_kw=net_import,
         quiet_days=tuple(day for day in net_import.index if day not in event_days),
@@ -1122,19 +1147,12 @@ def _operational_window(
     return _EventDayTotals(window=window, days=drawn, avail_kw=tuple(map(baseline.delivered_kw, drawn)))
 
 
-def _net_import_kw(sim: "SimulationResults") -> pd.Series:
-    """*sim*'s grid_import − grid_export on each step (kW)."""
-    return pd.Series(
-        sim.grid_import.to_numpy(dtype=float) - sim.grid_export.to_numpy(dtype=float), index=sim.grid_import.index
-    )
-
-
 def _metered_homes(
     fleet_results: "FleetResults",
     battery_homes: list[tuple["SimulationResults", BatteryConfig]],
     cfg: GridServicesEventsConfig,
 ) -> tuple[_MeteredHome, ...]:
-    """Each of *battery_homes*' drawn days and rows in each of *cfg*'s windows, each home's results' window read once, after refusing a battery home enrolled otherwise.
+    """Each of *battery_homes*' drawn days and rows in each of *cfg*'s windows, with its results and its period (:class:`_MeteredHome`), each home's results' window read once, after refusing a battery home enrolled otherwise.
 
     A home's drawn days are :func:`_drawn_days_by_window` over its results' days,
     the days it was enrolled on, which it must carry as :func:`_enrolled_windows`
@@ -1152,10 +1170,10 @@ def _metered_homes(
     paid_kw = partial(_paid_kw, cfg=cfg)
     return tuple(
         _MeteredHome(
-            days,
-            tuple(_home_window_days(sim, window, period.step_hours, paid_kw) for window in cfg.event_windows),
-            _net_import_kw(sim),
-            period,
+            drawn=days,
+            window_days=tuple(_home_window_days(sim, window, period.step_hours, paid_kw) for window in cfg.event_windows),
+            results=sim,
+            period=period,
         )
         for (sim, _), period, days in zip(battery_homes, periods, drawn, strict=True)
     )
@@ -1173,12 +1191,13 @@ def _metered_totals(
             )
         case DeliveryBaseline.OPERATIONAL:
             event_days = frozenset(day for home in metered_homes for days in home.drawn for day in days)
-            whole_day_net_import_kwh = cache(partial(_fleet_whole_day_net_import_kwh, metered_homes))
+            net_imports = tuple(map(_HomeNetImport.of, metered_homes))
+            whole_day_net_import_kwh = cache(partial(_fleet_whole_day_net_import_kwh, net_imports))
             return tuple(
                 _operational_window(
                     window,
                     tuple(sorted({day for home in metered_homes for day in home.drawn[position]})),
-                    metered_homes,
+                    net_imports,
                     event_days,
                     whole_day_net_import_kwh,
                 )
