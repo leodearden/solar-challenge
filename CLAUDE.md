@@ -180,9 +180,10 @@ This project is a dark-factory orchestrator target (onboarded via `factory-init`
   re-locking it. A dependency edit to `pyproject.toml` must commit its `uv lock`
   re-lock in the same change, or verify fails with uv's "The lockfile at
   `uv.lock` needs to be updated" error.
-- Merge and task verifies may run on `leo-laptop` (`verify_runners`,
-  `verify_host_policy` and the `verify_task_*` keys in
-  `dark-factory-orchestrator.yaml`): a merge verify there first, and on this
+- Merge and task verifies may run on `leo-laptop` (the host comes from
+  Dark Factory's private roster file, not this repo; `verify_host_policy` and
+  the `verify_task_*` keys in `dark-factory-orchestrator.yaml` govern its use):
+  a merge verify there first, and on this
   workstation when the laptop is busy, benched or unreachable; a task verify on
   whichever host grants it a turn first. A red whose runner is `laptop`, and
   which does not reproduce here, may come from the laptop's environment. A

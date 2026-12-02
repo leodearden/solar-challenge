@@ -1,7 +1,7 @@
 # Merge and Task Verifies on leo-laptop
 
 **Task:** #606, #1271, #1467, #1482
-**Config:** [`dark-factory-orchestrator.yaml`](../dark-factory-orchestrator.yaml), the `verify_runners` block and its neighbours
+**Config:** [`dark-factory-orchestrator.yaml`](../dark-factory-orchestrator.yaml), the `verify_host_policy` key and its neighbours; the remote host itself is declared in Dark Factory's private roster file outside this repo (`SETUP.md` §12), not in this yaml
 
 ---
 
@@ -221,9 +221,16 @@ HEAD. A non-login `ssh leo-laptop '<command>'` does not put `~/.local/bin`, wher
 - Stop sending task verifies to the laptop now: set `verify_task_host_policy: local`, commit, then call
   `mcp__escalation__reload_config`. The `verify_task_*` keys are green tier too: the next task verify runs here, and
   one already running on the laptop finishes there. To stop both at once, make both edits before the one reload.
-- Remove the runner: set `enabled: false` on the `laptop` entry, or drop the block, then restart the orchestrator.
-  `verify_runners`, `verify_drift_check_every_n_lands` and `verify_env_probes` are restart-tier; Dark Factory's
-  `OPERATIONS.md` §6, "Config reload vs restart", is the authority.
+- Remove the runner: remove the `solar_challenge` entry under the laptop host's `projects:` in Dark Factory's private
+  roster file (`SETUP.md` §12), then restart this project's orchestrator. The entry's `host_config` is the only source
+  of the laptop's host yaml, §3's warm-up included (§2, §3), so keep a copy of the entry before removing it. Commenting
+  it out keeps it, and so does the rendered file the laptop still holds at its `config_path`. The roster has no
+  per-project `enabled`: setting the host's `enabled: false`, or removing the host's entry, takes the laptop out of
+  every project the roster lists under it, so it is not this project's rollback.
+  `dark-factory-orchestrator.yaml` holds no `verify_runners` block, and must not gain one while the roster names this
+  project: Dark Factory refuses to load a project whose hosts are declared in both places (`SETUP.md` §12).
+  `verify_drift_check_every_n_lands` and `verify_env_probes` are restart-tier too; Dark Factory's `OPERATIONS.md` §6,
+  "Config reload vs restart", is the authority.
 - None of these touches the laptop's files.
 
 Parity rule: a local red with a laptop green, or the reverse, that reproduces on the same commit means `prefer_local`
