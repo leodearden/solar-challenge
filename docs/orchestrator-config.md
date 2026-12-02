@@ -103,8 +103,9 @@ Source: dark-factory `plans/verify-rate-improvement-2026-10-09/MEMO.md`, item 14
 explained in `docs/laptop-merge-verify.md`: why merge verifies run on `leo-laptop` first and
 here when the laptop is busy, benched or unreachable, which task verifies may run on the laptop
 and how their laptop verdicts are checked here, what lives on the laptop, what the env probes
-compare, which keys take effect when, and how to roll back. The remote verify host itself is not declared in this yaml: Dark Factory reads
-it from a private roster file outside the repo (its `SETUP.md` §12).
+compare, which keys take effect when, and how to roll back. The remote verify host itself is not
+declared in this yaml: Dark Factory reads it from a private roster file outside the repo (its
+`SETUP.md` §12).
 
 ## 8. `git` and the Offline Lane
 
