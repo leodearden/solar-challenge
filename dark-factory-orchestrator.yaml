@@ -98,3 +98,12 @@ sandbox:
 # Fleet-wide enforcement flags; restart tier.
 convert_to_blocked_enforce: true
 workflow_exit_contract_enforce: true
+
+psi_admission:
+  # Leo 2026-11-29, gate esc-10458-1 ruling 3: one-week reversible experiment,
+  # memory-full hold threshold 3 -> 5 (code default 3). Re-measure about 2026-12-09.
+  mem_full_avg10: 5.0
+
+# Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
+# for all projects. Restart-tier: takes effect at this orchestrator's next restart.
+main_tip_sweep_enabled: false
