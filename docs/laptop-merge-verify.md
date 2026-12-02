@@ -1,7 +1,7 @@
 # Merge and Task Verifies on leo-laptop
 
 **Task:** #606, #1271, #1467, #1482
-**Config:** [`dark-factory-orchestrator.yaml`](../dark-factory-orchestrator.yaml), the `verify_runners` block and its neighbours
+**Config:** [`dark-factory-orchestrator.yaml`](../dark-factory-orchestrator.yaml), the `verify_host_policy` key and its neighbours; the remote host itself is declared in Dark Factory's private roster file outside this repo (`SETUP.md` §12), not in this yaml
 
 ---
 
@@ -221,8 +221,9 @@ HEAD. A non-login `ssh leo-laptop '<command>'` does not put `~/.local/bin`, wher
 - Stop sending task verifies to the laptop now: set `verify_task_host_policy: local`, commit, then call
   `mcp__escalation__reload_config`. The `verify_task_*` keys are green tier too: the next task verify runs here, and
   one already running on the laptop finishes there. To stop both at once, make both edits before the one reload.
-- Remove the runner: set `enabled: false` on the `laptop` entry, or drop the block, then restart the orchestrator.
-  `verify_runners`, `verify_drift_check_every_n_lands` and `verify_env_probes` are restart-tier; Dark Factory's
+- Remove the runner: disable or remove the laptop's entry in Dark Factory's private roster file (`SETUP.md` §12), then
+  restart the orchestrator. This yaml holds no `verify_runners` block. `verify_drift_check_every_n_lands` and
+  `verify_env_probes` are restart-tier too; Dark Factory's
   `OPERATIONS.md` §6, "Config reload vs restart", is the authority.
 - None of these touches the laptop's files.
 
