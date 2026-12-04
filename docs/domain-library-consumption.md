@@ -17,7 +17,7 @@ Add the following line to the consuming project's `pyproject.toml`
 
 ```toml
 dependencies = [
-  "solar-challenge @ git+https://github.com/leodearden/solar-challenge.git@<release-tag>",
+  "solar-challenge @ git+https://github.com/leosiriusdawn/solar-challenge.git@<release-tag>",
 ]
 ```
 
@@ -30,7 +30,7 @@ on a host that has a clone at that exact path.
 
 ```toml
 dependencies = [
-  "solar-challenge @ git+https://github.com/leodearden/solar-challenge.git@solar-challenge-v0.6.0",
+  "solar-challenge @ git+https://github.com/leosiriusdawn/solar-challenge.git@solar-challenge-v0.6.0",
 ]
 ```
 
